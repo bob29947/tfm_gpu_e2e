@@ -1,0 +1,14 @@
+# CPU-side dependencies for the preprocessing benchmark (src/cpu_tokenizer/*,
+# src/cpu_tokenize.py, benchmark_preproc.py).
+#
+# Ray itself is NOT listed here: it is provided by the *cloned* repo via the
+# dev-symlink workflow (a matching ray==3.0.0.dev0 wheel installed, then
+# `python ray/python/ray/setup-dev.py -y` symlinks the clone's Python over it).
+# See the repo README / benchmark_preproc.py header for the exact setup.
+#
+# cuDF / cuPy are intentionally absent — this is the CPU baseline.
+pandas>=2.0
+pyarrow>=14
+numpy>=1.24
+scikit-learn>=1.3        # sklearn.utils.murmurhash3_32 (MurmurHash3 for merchant hashing)
+matplotlib>=3.6          # benchmark bar chart

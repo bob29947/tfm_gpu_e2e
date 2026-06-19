@@ -1,0 +1,27 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.ipynb_checkpoints/
+
+# --- Virtualenv (recreate via requirements-cpu.txt + cloned-Ray dev-symlink) ---
+.venv/
+
+# --- Cloned Ray and its benchmark worktree ---
+# External, multi-GB, each with its own git history. The CPU benchmark runs on
+# the worktree (commit 73f6edeb) via dev-symlink; see README/benchmark header.
+/ray/
+/ray-worktree/
+
+# --- Archived upstream git metadata for the TFM subproject ---
+# `transaction-foundation-model-with-ray/.git` was moved here when this root repo
+# was created, so the root repo can track the TFM files directly. Restore with:
+#   mv .git-archives/transaction-foundation-model-with-ray.git \
+#      transaction-foundation-model-with-ray/.git
+/.git-archives/
+
+# --- Matplotlib cache produced by the benchmark ---
+**/.mplconfig/
+
+# --- Local data root (lives under ~/tfm_ray, outside the repo) ---
+**/tfm_ray/
