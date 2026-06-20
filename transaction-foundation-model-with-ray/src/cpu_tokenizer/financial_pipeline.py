@@ -1,22 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-CPU financial tokenizer pipeline. pandas mirror of
-``src/tokenizer/financial_pipeline.py`` (the default 12-field configuration).
+CPU financial tokenizer pipeline for the TabFormer credit-card schema (the
+default 12-field configuration).
 
-Standard 12-field pipeline (identical order/prefixes to the GPU version):
+Standard 12-field pipeline:
     AMT  MERCH  CAT  MCC  HOUR  DOW  MONTH  CARD  CHIP  ZIP3  STATE  CUST
 
-The static tables (KNOWN_MCCS / INDUSTRY_RANGES / CHIP_MAPPING / ALL_STATES) and
-``preprocess`` are reproduced verbatim from the GPU module so the produced token
-strings — and therefore the global token IDs — are identical. They are copied
-(not imported) because the GPU module imports cudf at top level and cannot be
-imported on a CPU-only worker.
+The implementation is vectorized pandas throughout -- amount binning, datetime
+parts, ZIP/state formatting, and the fixed-vocab / range / hash-bucket mappings.
+The one step with no natural vectorized form, hashing merchant-name strings with
+MurmurHash3 (``sklearn.utils.murmurhash3_32``, seed 0), is kept as a scalar
+Python loop but is deduplicated -- each distinct merchant is hashed once and the
+result mapped back (see ``_hash_merchant_names``).
 
-The only intentional backend difference: merchant names are hashed with
-MurmurHash3 (``sklearn.utils.murmurhash3_32``, seed 0) applied per element,
-matching cuDF's ``Series.hash_values()`` algorithm. Exact bucket parity with cuDF
-is not guaranteed (different implementation/seed handling), which is irrelevant to
-the throughput benchmark and is flagged for the later output comparison.
+The static tables (KNOWN_MCCS / INDUSTRY_RANGES / CHIP_MAPPING / ALL_STATES) and
+the per-field vocab offsets are fixed and data-independent, so the produced token
+IDs are stable across runs (global vocab size 6251).
 """
 
 from __future__ import annotations
@@ -79,13 +78,17 @@ AMOUNT_THRESHOLDS = [0, 10, 50, 100, 500, 1000, 5000]
 
 
 def _hash_merchant_names(merch_clean: pd.Series) -> pd.Series:
-    """Per-element MurmurHash3 (seed 0), matching cuDF ``hash_values()``'s family.
+    """MurmurHash3 (seed 0) of each cleaned merchant string.
 
-    cuDF hashes the whole column on the GPU in one vectorized kernel; on CPU the
-    natural equivalent is to hash each string with the same algorithm, which is
-    inherently a per-row Python call. Returns non-negative ints (uint32 range).
+    Scalar string hashing has no natural vectorized form, so this stays a Python
+    loop -- but we hash each *distinct* merchant once and map the result back onto
+    the full column. Merchant names repeat heavily, so this does a small fraction
+    of the per-row Python work while preserving the exact hash semantics. Returns
+    non-negative ints (uint32 range).
     """
-    return merch_clean.map(lambda x: murmurhash3_32(x, seed=0, positive=True)).astype("int64")
+    uniques = merch_clean.drop_duplicates()
+    lut = {name: murmurhash3_32(name, seed=0, positive=True) for name in uniques}
+    return merch_clean.map(lut).astype("int64")
 
 
 class CPUFinancialTokenizerPipeline(CPUTokenizerPipeline):
@@ -181,8 +184,11 @@ class CPUFinancialTokenizerPipeline(CPUTokenizerPipeline):
         df["card"] = df["card"].astype(int).clip(0, 9)
         df["chip_upper"] = df["use_chip"].astype(str).str.upper()
 
+        # ``Zip`` is an object string ("95113.0") in some sources but a nullable
+        # Float64 ("95113.0"/<NA>) in the real v1 splits; normalize to a plain
+        # string first so the same slicing works regardless of input dtype.
         zip_col = (
-            df["zip"].fillna("00000").astype(str)
+            df["zip"].astype("string").fillna("00000")
             .str.replace(".0", "", regex=False)
         )
         df["zip3"] = zip_col.str[:3].str.zfill(3).astype(int)

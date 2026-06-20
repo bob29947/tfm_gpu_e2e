@@ -11,4 +11,3 @@ pandas>=2.0
 pyarrow>=14
 numpy>=1.24
 scikit-learn>=1.3        # sklearn.utils.murmurhash3_32 (MurmurHash3 for merchant hashing)
-matplotlib>=3.6          # benchmark bar chart

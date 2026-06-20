@@ -25,3 +25,6 @@ __pycache__/
 
 # --- Local data root (lives under ~/tfm_ray, outside the repo) ---
 **/tfm_ray/
+
+# --- Copied reference dataset (13G; from spark-team/leey TFM data dir) ---
+/transaction-foundation-model-with-ray/data/
