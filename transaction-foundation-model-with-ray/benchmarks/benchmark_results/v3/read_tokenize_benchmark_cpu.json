@@ -1,0 +1,38 @@
+{
+  "engine": "cpu",
+  "dataset": "v3",
+  "timestamp": "2026-06-20T20:54:37",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/ray-worktree/python/ray/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 0,
+  "splits": [
+    "train",
+    "val",
+    "test"
+  ],
+  "per_split": false,
+  "columns": [
+    "User",
+    "Card",
+    "Year",
+    "Month",
+    "Day",
+    "Time",
+    "Amount",
+    "Use Chip",
+    "Merchant Name",
+    "Merchant State",
+    "Zip",
+    "MCC",
+    "Is Fraud?"
+  ],
+  "results": [
+    {
+      "rows": 240000000,
+      "read_tokenize_s": 107.536,
+      "rows_per_s": 2231815,
+      "split": "train+val+test"
+    }
+  ]
+}

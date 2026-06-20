@@ -1,0 +1,55 @@
+{
+  "engine": "hybrid",
+  "dataset": "v3",
+  "timestamp": "2026-06-20T21:36:25",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/ray-worktree/python/ray/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 4,
+  "splits": [
+    "train",
+    "val",
+    "test"
+  ],
+  "per_split": false,
+  "columns": [
+    "User",
+    "Card",
+    "Year",
+    "Month",
+    "Day",
+    "Time",
+    "Amount",
+    "Use Chip",
+    "Merchant Name",
+    "Merchant State",
+    "Zip",
+    "MCC",
+    "Is Fraud?"
+  ],
+  "num_gpus_total": 4,
+  "configs": [
+    {
+      "block": 8388608,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 41.716,
+      "rows_per_s": 5753124,
+      "num_rows_per_block": 8388608,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    }
+  ],
+  "best": {
+    "block": 8388608,
+    "gpu_fraction": 0.25,
+    "concurrency": 16,
+    "rows": 240000000,
+    "read_tokenize_s": 41.716,
+    "rows_per_s": 5753124,
+    "num_rows_per_block": 8388608,
+    "num_gpus": 0.25,
+    "actors_per_gpu": 4.0
+  }
+}

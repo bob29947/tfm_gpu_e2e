@@ -1,0 +1,143 @@
+{
+  "engine": "gpu",
+  "dataset": "v3",
+  "timestamp": "2026-06-20T21:16:42",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/ray-worktree/python/ray/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 4,
+  "splits": [
+    "train",
+    "val",
+    "test"
+  ],
+  "per_split": false,
+  "columns": [
+    "User",
+    "Card",
+    "Year",
+    "Month",
+    "Day",
+    "Time",
+    "Amount",
+    "Use Chip",
+    "Merchant Name",
+    "Merchant State",
+    "Zip",
+    "MCC",
+    "Is Fraud?"
+  ],
+  "num_gpus_total": 4,
+  "configs": [
+    {
+      "block": 262144,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 112.129,
+      "rows_per_s": 2140384,
+      "num_rows_per_block": 262144,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    },
+    {
+      "block": 524288,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 78.957,
+      "rows_per_s": 3039645,
+      "num_rows_per_block": 524288,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    },
+    {
+      "block": 524288,
+      "gpu_fraction": 0.125,
+      "concurrency": 32,
+      "rows": 240000000,
+      "read_tokenize_s": 84.78,
+      "rows_per_s": 2830869,
+      "num_rows_per_block": 524288,
+      "num_gpus": 0.125,
+      "actors_per_gpu": 8.0
+    },
+    {
+      "block": 1048576,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 45.415,
+      "rows_per_s": 5284639,
+      "num_rows_per_block": 1048576,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    },
+    {
+      "block": 2097152,
+      "gpu_fraction": 0.3333,
+      "concurrency": 12,
+      "rows": 240000000,
+      "read_tokenize_s": 28.227,
+      "rows_per_s": 8502386,
+      "num_rows_per_block": 2097152,
+      "num_gpus": 0.3333,
+      "actors_per_gpu": 3.0
+    },
+    {
+      "block": 4194304,
+      "gpu_fraction": 0.3333,
+      "concurrency": 12,
+      "rows": 240000000,
+      "read_tokenize_s": 21.287,
+      "rows_per_s": 11274284,
+      "num_rows_per_block": 4194304,
+      "num_gpus": 0.3333,
+      "actors_per_gpu": 3.0
+    },
+    {
+      "block": 8388608,
+      "gpu_fraction": 0.5,
+      "concurrency": 8,
+      "rows": 240000000,
+      "read_tokenize_s": 21.392,
+      "rows_per_s": 11219092,
+      "num_rows_per_block": 8388608,
+      "num_gpus": 0.5,
+      "actors_per_gpu": 2.0
+    },
+    {
+      "block": 8388608,
+      "gpu_fraction": 0.3333,
+      "concurrency": 12,
+      "rows": 240000000,
+      "read_tokenize_s": 21.231,
+      "rows_per_s": 11304169,
+      "num_rows_per_block": 8388608,
+      "num_gpus": 0.3333,
+      "actors_per_gpu": 3.0
+    },
+    {
+      "block": 8388608,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 19.409,
+      "rows_per_s": 12365431,
+      "num_rows_per_block": 8388608,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    }
+  ],
+  "best": {
+    "block": 8388608,
+    "gpu_fraction": 0.25,
+    "concurrency": 16,
+    "rows": 240000000,
+    "read_tokenize_s": 19.409,
+    "rows_per_s": 12365431,
+    "num_rows_per_block": 8388608,
+    "num_gpus": 0.25,
+    "actors_per_gpu": 4.0
+  }
+}

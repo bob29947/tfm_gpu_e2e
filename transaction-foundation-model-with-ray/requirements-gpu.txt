@@ -1,0 +1,20 @@
+# GPU-side dependencies for the read+tokenize benchmark (src/tokenizer/*,
+# src/ray_tokenize.py, benchmarks/benchmark_read_tokenize.py --engine gpu) and
+# the fused GPU-direct Parquet read added to Ray Data (ray.data.read_parquet_gpu).
+#
+# Ray itself is NOT listed here: it is provided by the *cloned* repo via the
+# dev-symlink workflow (a matching ray==3.0.0.dev0 wheel installed, then
+# `python ray/python/ray/setup-dev.py -y` symlinks the clone's Python over it).
+#
+# Install with the NVIDIA index:
+#   pip install -r requirements-gpu.txt --extra-index-url https://pypi.nvidia.com
+#
+# pyarrow is pinned <20 because cuDF 25.06 requires it; Ray Data only needs >=17,
+# so 19.x satisfies both. CUDA 12.x runtime is provided by the cu12 wheels.
+cudf-cu12==25.6.*
+kvikio-cu12==25.6.*          # GPUDirect Storage / cuFile (disk -> VRAM); falls back to GPU decode
+cupy-cuda12x>=14,<15
+pynvml>=12                   # per-actor VRAM headroom reporting in the benchmark
+pyarrow>=17,<20
+numpy>=1.24
+scikit-learn>=1.3           # parity-check only (CPU MurmurHash3 vs cuDF hash_values)
