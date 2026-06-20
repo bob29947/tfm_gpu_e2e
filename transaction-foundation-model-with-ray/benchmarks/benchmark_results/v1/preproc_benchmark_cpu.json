@@ -1,6 +1,6 @@
 {
   "engine": "cpu",
-  "timestamp": "2026-06-20T05:38:13",
+  "timestamp": "2026-06-20T06:44:38",
   "ray_version": "3.0.0.dev0",
   "ray_commit": "73f6edeb9b87ca2183a527b1251b7c07e5ede5a2",
   "ray_data_path": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/ray-worktree/python/ray/data/__init__.py",
@@ -13,28 +13,28 @@
       "split": "train",
       "rows": 19505927,
       "sequences": 64766,
-      "e2e_s": 23.895,
-      "rows_per_s": 816313
+      "e2e_s": 26.351,
+      "rows_per_s": 740235
     },
     {
       "split": "val",
       "rows": 2441835,
       "sequences": 10737,
-      "e2e_s": 14.448,
-      "rows_per_s": 169014
+      "e2e_s": 15.183,
+      "rows_per_s": 160824
     },
     {
       "split": "test",
       "rows": 2439138,
       "sequences": 11363,
-      "e2e_s": 14.433,
-      "rows_per_s": 168995
+      "e2e_s": 15.289,
+      "rows_per_s": 159536
     }
   ],
   "totals": {
     "rows": 24386900,
     "sequences": 86866,
-    "e2e_s": 52.776,
-    "rows_per_s": 462083
+    "e2e_s": 56.823,
+    "rows_per_s": 429173
   }
 }

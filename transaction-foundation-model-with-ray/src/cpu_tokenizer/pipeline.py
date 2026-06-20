@@ -18,7 +18,14 @@ from .base import CPUBaseTokenizer
 
 
 class CPUTokenizerPipeline:
-    """Ordered CPUBaseTokenizer steps with global vocab offsets."""
+    """Ordered CPUBaseTokenizer steps with global vocab offsets.
+
+    Two-stage by design: each step emits a human-readable token *string* (e.g.
+    ``HOUR_03``, ``CAT_RETAIL``) and the pipeline maps those strings to global
+    integer IDs via per-step vocab offsets. A faster CPU path could emit integer
+    IDs directly, but keeping the intermediate token strings makes the reference
+    implementation easy to inspect, diff, and debug -- an intentional trade-off.
+    """
 
     SPECIAL_TOKENS = {
         "PAD": "<pad>",
@@ -134,13 +141,18 @@ class CPUTokenizerPipeline:
         return self._id_to_token if self._id_to_token is not None else {}
 
     # ------------------------------------------------------------- transform
-    def transform(self, df: pd.DataFrame) -> pd.DataFrame:
+    def transform(self, df: pd.DataFrame, validate_output: bool = False) -> pd.DataFrame:
         if not self.is_fitted:
             raise ValueError("Must call fit() before transform()")
 
         local_results = {}
         for tok_id in self.tokenizer_order:
             columns = self.column_specs[tok_id]
+            # Same missing-column guard as fit(): the preprocessed frame must carry
+            # every column each step consumes.
+            missing = set(columns) - set(df.columns)
+            if missing:
+                raise ValueError(f"Columns {missing} not found in DataFrame")
             col_data = df[columns] if len(columns) > 1 else df[columns[0]]
             local_results[tok_id] = self.steps[tok_id].tokenize(col_data)
 
@@ -153,7 +165,21 @@ class CPUTokenizerPipeline:
             else:
                 parts.append(pd.DataFrame({key: val}))
 
-        return pd.concat(parts, axis=1)
+        out = pd.concat(parts, axis=1)
+
+        # Opt-in correctness check (off by default so the benchmarked path is
+        # unaffected): every step must emit a non-null token string that exists in
+        # the global vocab. Catches a misconfigured step or an out-of-vocab token
+        # before it silently becomes UNK downstream.
+        if validate_output:
+            bad_cols = out.columns[out.isna().any(axis=0)].tolist()
+            if bad_cols:
+                raise ValueError(f"Tokenization produced nulls in columns: {bad_cols}")
+            for col in out.columns:
+                if (~out[col].isin(self.vocab)).any():
+                    raise ValueError(f"Unknown tokens produced in {col}")
+
+        return out
 
     def fit_transform(self, df: pd.DataFrame) -> pd.DataFrame:
         return self.fit(df).transform(df)

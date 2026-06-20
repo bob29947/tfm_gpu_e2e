@@ -31,9 +31,14 @@ class CPUFixedVocabTokenizer(CPUBaseTokenizer):
         self._vocab_built = True
 
     def tokenize(self, column_data: pd.Series) -> pd.Series:
-        """*column_data* is an integer Series; clip into range then map to tokens."""
+        """Uniform reference path for every bounded-int field:
+        normalize dtype -> clip into ``[min_val, max_val]`` -> format the canonical
+        ``{prefix}_{value:0{pad_width}d}`` token string. The same algorithm handles
+        AMT/HOUR/DOW/MONTH/CARD/ZIP3/CUST; the pipeline then maps the returned token
+        strings to global IDs (two-stage string -> id design).
+        """
         int_vals = column_data.astype("int32").clip(self.min_val, self.max_val)
-        return int_vals.map(self._idx_to_token)
+        return int_vals.map(lambda v: f"{self.prefix}_{v:0{self.pad_width}d}")
 
     def __repr__(self) -> str:
         status = "built" if self._vocab_built else "not built"

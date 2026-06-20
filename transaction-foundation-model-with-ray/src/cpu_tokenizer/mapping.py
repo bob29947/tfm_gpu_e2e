@@ -28,16 +28,35 @@ class CPUMappingTokenizer(CPUBaseTokenizer):
         values: Optional[List] = None,
         ranges: Optional[List[Tuple[int, int, str]]] = None,
         default: str = "UNK",
+        strategy: str = "map",
     ):
         super().__init__()
         self.prefix = prefix
         self.default = default
+        # Direct/passthrough label resolution strategy:
+        #   "map"  -> dict-based Series.map (fast, default)
+        #   "join" -> ETL-style left-merge against a mapping table (slower, but
+        #             mirrors a config/lookup-table driven pipeline)
+        self._strategy = strategy
+        self._intervals = None
+        self._range_tokens = None
         self._vocab_built = False
 
         if ranges is not None:
             self._mode = "range"
             self._range_lookup = ranges
             self._direct_map = None
+            # Precompute an interval table so category lookup is data-driven (vs a
+            # per-range boolean-mask loop). Ranges are inclusive on both ends and
+            # non-overlapping, so each value resolves to at most one interval.
+            self._intervals = pd.IntervalIndex.from_arrays(
+                np.array([lo for lo, _, _ in ranges], dtype=np.int64),
+                np.array([hi for _, hi, _ in ranges], dtype=np.int64),
+                closed="both",
+            )
+            self._range_tokens = np.array(
+                [f"{self.prefix}_{lbl}" for _, _, lbl in ranges], dtype=object
+            )
         elif mapping is not None:
             self._mode = "direct"
             self._direct_map = mapping
@@ -80,19 +99,40 @@ class CPUMappingTokenizer(CPUBaseTokenizer):
 
     def _tokenize_direct(self, column_data: pd.Series) -> pd.Series:
         host = column_data if column_data.dtype == object else column_data.astype(str)
-        if self._direct_map:
+        if self._direct_map and self._strategy == "join":
+            mapped = self._tokenize_join(host)
+        elif self._direct_map:
             mapped = host.map(self._direct_map).fillna(self.default)
         else:
             mapped = host.fillna(self.default)
         result = self.prefix + "_" + mapped.astype(str)
         return pd.Series(result.values, index=column_data.index)
 
+    def _tokenize_join(self, host: pd.Series) -> pd.Series:
+        """ETL-style label resolution: left-merge the column against a small
+        mapping table. Equivalent to ``.map(...).fillna(default)`` but join-based,
+        as a config/lookup-table driven pipeline would do. Order-preserving (a
+        left join keeps the left-hand row order), and the resolved labels are
+        re-indexed positionally by the caller via ``.values``.
+        """
+        map_df = pd.DataFrame(
+            {
+                "_key": list(self._direct_map.keys()),
+                "_label": list(self._direct_map.values()),
+            }
+        )
+        left = pd.DataFrame({"_key": host.to_numpy()})
+        merged = left.merge(map_df, on="_key", how="left")
+        return merged["_label"].fillna(self.default)
+
     def _tokenize_range(self, column_data: pd.Series) -> pd.Series:
         vals = np.asarray(column_data.to_numpy(), dtype=np.int64)
+        # Resolve each value through the precomputed interval table; get_indexer
+        # returns -1 for values not contained in any range -> default label.
+        idx = self._intervals.get_indexer(vals)
         result = np.full(len(vals), f"{self.prefix}_{self.default}", dtype=object)
-        for lo, hi, label in self._range_lookup:
-            mask = (vals >= lo) & (vals <= hi)
-            result[mask] = f"{self.prefix}_{label}"
+        hit = idx >= 0
+        result[hit] = self._range_tokens[idx[hit]]
         return pd.Series(result, index=column_data.index)
 
     def __repr__(self) -> str:

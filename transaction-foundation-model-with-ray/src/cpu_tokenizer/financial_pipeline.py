@@ -146,21 +146,37 @@ class CPUFinancialTokenizerPipeline(CPUTokenizerPipeline):
         df = df.copy()
         df.columns = [c.strip().replace(" ", "_").lower() for c in df.columns]
 
+        # Fail fast (against normalized names) if the raw schema is missing any
+        # field the downstream steps rely on -- clearer than an opaque KeyError.
+        required = {
+            "amount", "merchant_name", "mcc", "year", "month", "day", "time",
+            "card", "use_chip", "zip", "merchant_state", "user",
+        }
+        missing = required - set(df.columns)
+        if missing:
+            raise ValueError(f"Missing required columns: {sorted(missing)}")
+
         amt = df["amount"].astype(str).str.replace("$", "", regex=False)
         amt_f = amt.astype(float)
 
+        # Table-driven binning from AMOUNT_THRESHOLDS -> AMT_0..AMT_6 (the same 7
+        # bins as the GPU path). right=False gives half-open [lo, hi) bins identical
+        # to the previous ">=" threshold sum; NaN/negative amounts land in bin 0
+        # (fillna(0) mirrors "no thresholds met -> 0").
+        amount_bins = [-float("inf"), *AMOUNT_THRESHOLDS[1:], float("inf")]
         df["amt_val"] = (
-            (amt_f >= 10).astype("int32")
-            + (amt_f >= 50).astype("int32")
-            + (amt_f >= 100).astype("int32")
-            + (amt_f >= 500).astype("int32")
-            + (amt_f >= 1000).astype("int32")
-            + (amt_f >= 5000).astype("int32")
+            pd.cut(amt_f, bins=amount_bins, labels=False, right=False)
+            .fillna(0)
+            .astype("int32")
         )
 
+        # Null-/dtype-safe normalization: coerce to the nullable string dtype and
+        # fill missing names with "" before cleaning, so a NULL merchant hashes as
+        # "" rather than the literal "nan".
         merch_clean = (
             df["merchant_name"]
-            .astype(str)
+            .astype("string")
+            .fillna("")
             .str.upper()
             .str.replace(r"[^A-Z0-9\s\-]", "", regex=True)
         )
@@ -176,7 +192,11 @@ class CPUFinancialTokenizerPipeline(CPUTokenizerPipeline):
             + df["day"].astype(str).str.zfill(2) + " "
             + df["time"].fillna("00:00").astype(str)
         )
-        dt = pd.to_datetime(date_str, format="%Y-%m-%d %H:%M")
+        # Strict format (fast, unambiguous) but coerce-then-validate so malformed
+        # timestamps raise a clear error instead of an opaque parse failure.
+        dt = pd.to_datetime(date_str, format="%Y-%m-%d %H:%M", errors="coerce")
+        if dt.isna().any():
+            raise ValueError("Invalid datetime values encountered")
         df["hour"] = dt.dt.hour
         df["dow"] = dt.dt.dayofweek
         df["month"] = dt.dt.month
@@ -194,18 +214,21 @@ class CPUFinancialTokenizerPipeline(CPUTokenizerPipeline):
         df["zip3"] = zip_col.str[:3].str.zfill(3).astype(int)
 
         state = (
-            df["merchant_state"].fillna("XX").astype(str)
-            .str.upper().str.strip()
+            df["merchant_state"]
+            .astype("string")
+            .fillna("XX")
+            .str.upper()
+            .str.strip()
         )
-        df["state_clean"] = state.where(state != "", "XX")
+        df["state_clean"] = state.where(state != "", "XX").astype(str)
 
         df["cust"] = df["user"].astype(int).clip(0, 2999)
 
+        # Sort chronologically per card so downstream sequence assembly and the
+        # emitted ``time_full``/``ts`` are correctly ordered. (No time-delta token
+        # step on the CPU path, so the inter-transaction gap is not computed.)
         if "time_full" not in df.columns:
             df["time_full"] = dt
         df = df.sort_values(["user", "card", "time_full"])
-        td = df.groupby(["user", "card"])["time_full"].diff()
-        td_seconds = td.dt.total_seconds().fillna(0).clip(lower=0)
-        df["time_delta_s"] = td_seconds
 
         return df.reset_index(drop=True)
