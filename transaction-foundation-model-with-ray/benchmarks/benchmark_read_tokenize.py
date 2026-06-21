@@ -137,13 +137,16 @@ def _time_cpu(paths) -> dict:
 
 
 def _resolve_read_parquet_gpu():
-    """Prefer Ray's native ``read_parquet_gpu`` (custom local Ray); fall back to
-    the standalone stock-Ray shim (``src/gpu_read.py``) on the cloud clusters."""
+    """Ray's native ``ray.data.read_parquet_gpu`` (the worktree Ray 3.0.0.dev0 dev
+    wheel, dev-symlinked over the wheel on the cluster via ``setup-dev.py``)."""
     native = getattr(ray.data, "read_parquet_gpu", None)
-    if native is not None:
-        return native
-    from src.gpu_read import read_parquet_gpu
-    return read_parquet_gpu
+    if native is None:
+        raise RuntimeError(
+            "ray.data.read_parquet_gpu is missing -- run on the worktree Ray "
+            "3.0.0.dev0 (the cluster YAMLs install the dev wheel and dev-symlink "
+            "ray/data)."
+        )
+    return native
 
 
 def _time_hybrid(paths, num_rows_per_block: int, num_gpus: float, concurrency: int,

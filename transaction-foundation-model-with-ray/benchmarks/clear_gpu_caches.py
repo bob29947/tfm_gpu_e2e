@@ -4,7 +4,7 @@
 CuPy/CUDA cache compiled kernels under the user's HOME on each node, and that
 cache persists across separate benchmark processes. The CPU read+tokenize path has
 no GPU JIT, so to keep the GPU/hybrid runs apples-to-apples with the cold CPU run
-(see writeups/gpu_read_tokenize_vram.md Section 9.5), wipe those caches on all
+(see writeups/gpu_read_tokenize_vram.md Section 9), wipe those caches on all
 nodes before each GPU/hybrid run -- the GPU number then includes its own one-time
 kernel-compile cost (no warm-up advantage).
 

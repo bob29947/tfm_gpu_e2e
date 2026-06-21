@@ -4,11 +4,11 @@
 # headline config (4 GPUs + 64 vCPU), but on 4 real single-GPU nodes instead of
 # one box, so we also exercise the cross-node read path.
 #
-# Unlike the example cluster YAMLs this is adapted from, this ships NO custom Ray
-# wheel: the GPU-direct read (read_parquet_gpu) runs on STOCK ray[default]==2.55.1
-# via the standalone shim src/gpu_read.py (the benchmark prefers ray.data's native
-# read_parquet_gpu if present, else the shim). RAPIDS here is cudf/cupy/kvikio only
-# -- NO rapidsmpf/ucxx (this pipeline does no GPU shuffle).
+# Ray is the worktree's 3.0.0.dev0 dev wheel (ABI-matched, built at 73f6edeb9b),
+# installed VERBATIM from a file-mounted wheel; the worktree's ray/data (commit
+# d812e2242d = + the read_parquet_gpu patch) is dev-symlinked over it, so the
+# GPU-direct read is Ray's NATIVE ray.data.read_parquet_gpu. RAPIDS here is
+# cudf/cupy/kvikio only -- NO rapidsmpf/ucxx (this pipeline does no GPU shuffle).
 #
 # READ PATH (the point of the GPU run): S3 -> local NVMe cache -> VRAM. Reading
 # from S3 is "never direct" into VRAM, so we first sync the v3 parquet from S3 to
@@ -189,13 +189,13 @@ available_node_types:
 
 head_node_type: ray.head.default
 
-# Mount THIS repo (code only) to /home/ray/tfm so `from src ...` imports (incl. the
-# read_parquet_gpu shim src/gpu_read.py + the cuDF tokenizer src/tokenizer) resolve
-# on every node. Dataset + outputs go through S3 (--data-uri) and the NVMe cache;
-# the big local data/ dir is excluded from the up-sync.
+# Mount THIS repo (code only) to /home/ray/tfm so `from src ...` imports (the cuDF
+# tokenizer src/tokenizer + src/cloud_utils) resolve on every node. Dataset +
+# outputs go through S3 (--data-uri) and the NVMe cache; the big local data/ dir is
+# excluded from the up-sync.
 # Also ship the Ray 3.0.0.dev0 worktree (python/ray, ~54MB) to /home/ray/ray_dev
 # so setup_commands can dev-symlink its native read_parquet_gpu over the wheel
-# (the benchmark then uses ray.data.read_parquet_gpu, not the src/gpu_read.py shim),
+# (the benchmark uses ray.data.read_parquet_gpu directly),
 # and ship the ABI-matched dev WHEEL itself (kept under its real PEP 427 name) so we
 # install it locally -- the rayproject image has no aws CLI, and once the dev wheel
 # upgrades cryptography the image's boto3/botocore break, so a file_mount is the
@@ -276,7 +276,7 @@ initialization_commands:
 # VERBATIM from the file-mounted wheel -- NO source build -- then the file-mounted
 # worktree's data/ (commit d812e2242d = 73f6edeb9b + the pure-Python
 # read_parquet_gpu patch) is dev-symlinked over the wheel's ray/data so
-# ray.data.read_parquet_gpu is the native worktree impl (no src/gpu_read.py shim).
+# ray.data.read_parquet_gpu is the native worktree impl.
 # We scope setup-dev.py to `--allow data` (the worktree's only functional change vs
 # the wheel is in data/, and its rllib is a symlink that dangles when only
 # python/ray is mounted, which stock setup-dev would assert on).
