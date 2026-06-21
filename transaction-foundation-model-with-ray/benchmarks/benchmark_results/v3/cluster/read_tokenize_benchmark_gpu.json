@@ -1,0 +1,397 @@
+{
+  "engine": "gpu",
+  "dataset": "v3",
+  "timestamp": "2026-06-20T21:53:19",
+  "ray_version": "2.55.1",
+  "ray_data_path": "/home/ray/anaconda3/lib/python3.10/site-packages/ray/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 4,
+  "splits": [
+    "train",
+    "val",
+    "test"
+  ],
+  "per_split": false,
+  "columns": [
+    "User",
+    "Card",
+    "Year",
+    "Month",
+    "Day",
+    "Time",
+    "Amount",
+    "Use Chip",
+    "Merchant Name",
+    "Merchant State",
+    "Zip",
+    "MCC",
+    "Is Fraud?"
+  ],
+  "ray_address": "auto",
+  "instance_type": "g6.4xlarge",
+  "read": {
+    "source": "nvme-cache:/mnt/nvme/tfm_data",
+    "read_source": "cache",
+    "data_uri": "s3://bobbwang-tfm-gpu-e2e/temporal_split_v3",
+    "cache_dir": "/mnt/nvme/tfm_data",
+    "cufile_policy": "KVIKIO",
+    "cache_stats": {
+      "data_uri": "s3://bobbwang-tfm-gpu-e2e/temporal_split_v3",
+      "local_dir": "/mnt/nvme/tfm_data",
+      "files": [
+        "train.parquet",
+        "val.parquet",
+        "test.parquet"
+      ],
+      "local_paths": [
+        "/mnt/nvme/tfm_data/train.parquet",
+        "/mnt/nvme/tfm_data/val.parquet",
+        "/mnt/nvme/tfm_data/test.parquet"
+      ],
+      "num_nodes": 4,
+      "wall_seconds": 8.48,
+      "per_node": [
+        {
+          "host": "ip-192-168-33-155",
+          "dest": "/mnt/nvme/tfm_data",
+          "files": [
+            {
+              "file": "train.parquet",
+              "bytes": 2332745196,
+              "seconds": 5.44,
+              "skipped": false,
+              "MBps": 409.3
+            },
+            {
+              "file": "val.parquet",
+              "bytes": 296393446,
+              "seconds": 0.96,
+              "skipped": false,
+              "MBps": 293.0
+            },
+            {
+              "file": "test.parquet",
+              "bytes": 296457841,
+              "seconds": 0.77,
+              "skipped": false,
+              "MBps": 368.9
+            }
+          ]
+        },
+        {
+          "host": "ip-192-168-57-215",
+          "dest": "/mnt/nvme/tfm_data",
+          "files": [
+            {
+              "file": "train.parquet",
+              "bytes": 2332745196,
+              "seconds": 5.53,
+              "skipped": false,
+              "MBps": 402.0
+            },
+            {
+              "file": "val.parquet",
+              "bytes": 296393446,
+              "seconds": 0.68,
+              "skipped": false,
+              "MBps": 414.1
+            },
+            {
+              "file": "test.parquet",
+              "bytes": 296457841,
+              "seconds": 0.8,
+              "skipped": false,
+              "MBps": 352.6
+            }
+          ]
+        },
+        {
+          "host": "ip-192-168-63-131",
+          "dest": "/mnt/nvme/tfm_data",
+          "files": [
+            {
+              "file": "train.parquet",
+              "bytes": 2332745196,
+              "seconds": 5.84,
+              "skipped": false,
+              "MBps": 380.9
+            },
+            {
+              "file": "val.parquet",
+              "bytes": 296393446,
+              "seconds": 0.75,
+              "skipped": false,
+              "MBps": 377.9
+            },
+            {
+              "file": "test.parquet",
+              "bytes": 296457841,
+              "seconds": 0.75,
+              "skipped": false,
+              "MBps": 375.9
+            }
+          ]
+        },
+        {
+          "host": "ip-192-168-61-70",
+          "dest": "/mnt/nvme/tfm_data",
+          "files": [
+            {
+              "file": "train.parquet",
+              "bytes": 2332745196,
+              "seconds": 5.74,
+              "skipped": false,
+              "MBps": 387.8
+            },
+            {
+              "file": "val.parquet",
+              "bytes": 296393446,
+              "seconds": 0.74,
+              "skipped": false,
+              "MBps": 384.5
+            },
+            {
+              "file": "test.parquet",
+              "bytes": 296457841,
+              "seconds": 0.75,
+              "skipped": false,
+              "MBps": 378.6
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "environment": {
+    "num_nodes": 4,
+    "instance_types": [
+      "g6.4xlarge"
+    ],
+    "gpu_model": "NVIDIA L4",
+    "gpu_mem_gib_per_device": 22.5,
+    "total_cpus": 64,
+    "total_gpus": 4,
+    "versions": {
+      "ray": "2.55.1",
+      "cudf": "25.6.0",
+      "cupy": "14.1.1",
+      "kvikio": "25.6.0",
+      "pyarrow": "19.0.1",
+      "pandas": "2.2.3",
+      "numpy": "2.2.6",
+      "scikit-learn": "1.7.2",
+      "s3fs": "2026.6.0"
+    },
+    "per_node": [
+      {
+        "hostname": "ip-192-168-33-155",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "2.55.1",
+          "cudf": "25.6.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.6.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-57-215",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "2.55.1",
+          "cudf": "25.6.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.6.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-63-131",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "2.55.1",
+          "cudf": "25.6.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.6.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-61-70",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "2.55.1",
+          "cudf": "25.6.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.6.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      }
+    ]
+  },
+  "num_gpus_total": 4,
+  "configs": [
+    {
+      "block": 262144,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 39.346,
+      "rows_per_s": 6099698,
+      "num_rows_per_block": 262144,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    },
+    {
+      "block": 524288,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 23.555,
+      "rows_per_s": 10188748,
+      "num_rows_per_block": 524288,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    },
+    {
+      "block": 524288,
+      "gpu_fraction": 0.125,
+      "concurrency": 32,
+      "rows": 240000000,
+      "read_tokenize_s": 21.31,
+      "rows_per_s": 11262470,
+      "num_rows_per_block": 524288,
+      "num_gpus": 0.125,
+      "actors_per_gpu": 8.0
+    },
+    {
+      "block": 1048576,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 17.296,
+      "rows_per_s": 13876158,
+      "num_rows_per_block": 1048576,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    },
+    {
+      "block": 2097152,
+      "gpu_fraction": 0.3333,
+      "concurrency": 12,
+      "rows": 240000000,
+      "read_tokenize_s": 15.488,
+      "rows_per_s": 15495656,
+      "num_rows_per_block": 2097152,
+      "num_gpus": 0.3333,
+      "actors_per_gpu": 3.0
+    },
+    {
+      "block": 4194304,
+      "gpu_fraction": 0.3333,
+      "concurrency": 12,
+      "rows": 240000000,
+      "read_tokenize_s": 14.435,
+      "rows_per_s": 16625798,
+      "num_rows_per_block": 4194304,
+      "num_gpus": 0.3333,
+      "actors_per_gpu": 3.0
+    },
+    {
+      "block": 8388608,
+      "gpu_fraction": 0.5,
+      "concurrency": 8,
+      "rows": 240000000,
+      "read_tokenize_s": 17.595,
+      "rows_per_s": 13640553,
+      "num_rows_per_block": 8388608,
+      "num_gpus": 0.5,
+      "actors_per_gpu": 2.0
+    },
+    {
+      "block": 8388608,
+      "gpu_fraction": 0.3333,
+      "concurrency": 12,
+      "rows": 240000000,
+      "read_tokenize_s": 14.949,
+      "rows_per_s": 16054587,
+      "num_rows_per_block": 8388608,
+      "num_gpus": 0.3333,
+      "actors_per_gpu": 3.0
+    },
+    {
+      "block": 8388608,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 12.552,
+      "rows_per_s": 19120885,
+      "num_rows_per_block": 8388608,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    }
+  ],
+  "best": {
+    "block": 8388608,
+    "gpu_fraction": 0.25,
+    "concurrency": 16,
+    "rows": 240000000,
+    "read_tokenize_s": 12.552,
+    "rows_per_s": 19120885,
+    "num_rows_per_block": 8388608,
+    "num_gpus": 0.25,
+    "actors_per_gpu": 4.0
+  }
+}

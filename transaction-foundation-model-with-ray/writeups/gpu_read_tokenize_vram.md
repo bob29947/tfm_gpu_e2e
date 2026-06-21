@@ -18,6 +18,12 @@ Peak GPU-direct observed across repeats: ~13.1M rows/s (~5.9x). The 5.54x
 decomposes cleanly into **2.58x** from the on-device GPU tokenizer and an extra
 **~2.15x** from reading straight into VRAM instead of through host RAM.
 
+We then reproduced this on **AWS** (two 4-node clusters: 4x `m5dn.4xlarge` CPU,
+4x `g6.4xlarge` = 4x NVIDIA L4-24GB) reading the dataset from S3 through a
+per-node **local-NVMe cache**. Cloud GPU-direct hit **19.1M rows/s** -- faster
+than the local V100 run -- at the same `block=8388608 / num_gpus=0.25` knee
+(see Section 9).
+
 Three deliverables:
 1. An **on-device cuDF tokenizer** (no token strings, no host vocab map), token
    IDs bit-exact vs the original string path.
@@ -258,7 +264,13 @@ Best GPU config: `num_rows_per_block=8388608`, `num_gpus=0.25` (16 actors on 4 G
   filesystem), so "into VRAM" is cuDF GPU decode (disk -> pinned host -> VRAM);
   the win is skipping the Ray host Arrow block + the host vocab map, not peer DMA.
   On a GDS-capable filesystem `LIBCUDF_CUFILE_POLICY=KVIKIO` would enable true
-  disk->VRAM DMA.
+  disk->VRAM DMA. The cloud run (Section 9) uses the same `LIBCUDF_CUFILE_POLICY=
+  KVIKIO` reading from local NVMe; GDS was likewise not active on the EC2
+  instance-store, so this is again cuDF GPU decode disk -> pinned host -> VRAM.
+- **S3 -> local NVMe cache -> GPU (DONE on cloud, Section 9).** Reading Parquet
+  straight from S3 into cuDF is impractical (cuDF routes remote reads through
+  `fsspec`/`s3fs`, which is unreliable in-container); staging S3 -> local NVMe
+  once per node, then `cudf.read_parquet` from NVMe into VRAM, is the fast path.
 - **Start-up bound.** Reducing actor start-up (pre-warm, cached `runtime_env`,
   fewer/cheaper CuPy kernels) would raise the ratio further; larger datasets
   already amortize it.
@@ -269,9 +281,131 @@ Best GPU config: `num_rows_per_block=8388608`, `num_gpus=0.25` (16 actors on 4 G
 - Possible follow-up: wire `read_parquet_gpu` into NB02 directly; auto-tune
   `num_rows_per_block`/`num_gpus` from device memory and row-group size.
 
-## 9. Commits
+## 9. AWS cloud run (4x L4, S3 -> local NVMe -> VRAM)
+
+We reproduced the v3 read+tokenize benchmark on AWS across two **4-node** Ray
+clusters in `us-west-2`, matching the local resource budget but spreading it over
+real multi-node clusters:
+
+| Cluster | Instances | Total | Mirrors local |
+|---|---|---|---|
+| CPU | 4x `m5dn.4xlarge` | 64 vCPU | the 64-CPU baseline cap |
+| GPU | 4x `g6.4xlarge` | 4x NVIDIA L4-24GB + 64 vCPU | the 4-GPU / 64-CPU cap |
+
+Key differences from the local run:
+- **Stock `ray[default]==2.55.1`** (no custom Ray wheel). `read_parquet_gpu` is
+  provided by a standalone, public-API shim `src/gpu_read.py` (the benchmark uses
+  Ray's native `read_parquet_gpu` if present, else the shim), so the GPU-direct
+  path runs unchanged on a stock cluster.
+- **Read path = S3 -> local NVMe -> VRAM.** The dataset lives at
+  `s3://bobbwang-tfm-gpu-e2e/temporal_split_v3/` (the same single-file v3, row
+  groups preserved). Before timing, each node syncs the splits to its local
+  instance-store NVMe (the DLAMI auto-mounts the ephemeral disks as a striped LVM
+  at `/opt/dlami/nvme`, ~549 GB, bound into the container as `/mnt/nvme`); all
+  engines then read from NVMe, so CPU vs GPU stays apples-to-apples (the cloud
+  analogue of the local on-disk runs). Caching all 240M rows took ~8 s cold
+  (~410 MB/s/node, boto3) and ~1 s warm.
+- Same RAPIDS stack as local: `cudf-cu12 25.06`, `cupy-cuda12x[ctk] 14.1`,
+  `kvikio-cu12 25.06`, `pyarrow 19`; `LIBCUDF_CUFILE_POLICY=KVIKIO`.
+
+### 9.1 Results (v3, 240M rows)
+
+| Pipeline | Local (4x V100-32GB) | Cloud (4x L4-24GB) |
+|---|---|---|
+| CPU baseline | 2.23M rows/s (1.00x) | 1.70M rows/s (1.00x) |
+| Hybrid (read -> RAM -> H2D -> GPU) | 5.75M rows/s (2.58x) | 6.34M rows/s (3.73x) |
+| GPU-direct (read -> VRAM) | 12.37M rows/s (5.54x) | **19.12M rows/s (11.3x)** |
+
+The fused GPU sweep landed on the **same** knee as local --
+`num_rows_per_block=8388608`, `num_gpus=0.25` (16 actors on 4 GPUs) -- with no
+OOM on the smaller 24 GB L4s:
+
+| block | actors | cloud rows/s |
+|---|---|---|
+| 262,144 | 16 | 6.10M |
+| 524,288 | 16 | 10.19M |
+| 524,288 | 32 | 11.26M |
+| 1,048,576 | 16 | 13.88M |
+| 2,097,152 | 12 | 15.50M |
+| 4,194,304 | 12 | 16.63M |
+| 8,388,608 | 8 | 13.64M |
+| 8,388,608 | 12 | 16.05M |
+| **8,388,608** | **16** | **19.12M (best)** |
+
+### 9.2 What the cloud numbers say
+
+- **GPU-direct beat the local run in absolute throughput** (19.12M vs 12.37M
+  rows/s, ~1.55x): 4 dedicated L4s + a 2-disk NVMe stripe feed the fused read
+  faster than 4 (contended) V100s on the shared local box.
+- **disk->VRAM benefit (GPU-direct vs hybrid) = 3.02x** on cloud (19.12 / 6.34)
+  vs 2.15x locally -- reading straight into VRAM matters even more when the host
+  read path spills.
+- The headline **11.3x** GPU/CPU ratio exceeds the local 5.54x, but partly
+  because the cloud **CPU baseline is slower** (1.70M vs 2.23M): on `m5dn` the
+  10 GiB/node object store spills ~20 GiB to disk during the host-Arrow read.
+  The clean, config-independent comparisons are the **3.02x** disk->VRAM benefit
+  and the **19.12M rows/s** absolute GPU-direct throughput.
+- **S3 -> NVMe -> VRAM is the fastest practical path.** Reading straight from S3
+  into cuDF was tested and is impractical here: `cudf.read_parquet("s3://...")`
+  routes through `fsspec`/`s3fs`/`aiobotocore`, which in the Docker container
+  returns unsigned / `403 Forbidden` errors, whereas the boto3-based NVMe cache
+  (sync botocore resolves the EC2 instance-role creds reliably) is both correct
+  and fast. This confirms the "never going to be direct" intuition: stage to
+  local NVMe once, then decode NVMe -> VRAM.
+
+### 9.3 Cloud infra gotchas (baked into the cluster YAMLs)
+
+- **NVMe location.** The Deep Learning AMI already mounts the instance-store
+  NVMe (LVM stripe) at `/opt/dlami/nvme`; the YAML binds that into the container
+  as `/mnt/nvme` (a naive "find an unmounted disk and format it" step finds
+  nothing, because the DLAMI already mounted them).
+- **IMDSv2 hop limit.** The Docker container is one network hop from the host, so
+  the default metadata hop limit of 1 blocks it from fetching the instance-role
+  S3 creds (in-container s3fs/boto then fall back to unsigned requests). The node
+  config sets `MetadataOptions.HttpPutResponseHopLimit: 2`.
+- **SSH ingress.** The account's security groups are CloudOS-restricted to a
+  fixed allow-list, so the launcher's egress IP must be authorized on port 22;
+  the GPU cluster reuses the CPU cluster's already-authorized SG.
+
+### 9.4 Reproduction
+
+```bash
+# CPU cluster (4x m5dn.4xlarge)
+ray up cluster/ray-cpu-tfm.yaml -y
+ray exec cluster/ray-cpu-tfm.yaml \
+  'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/benchmark_read_tokenize.py \
+     --engine cpu --ray-address auto --data-uri s3://bobbwang-tfm-gpu-e2e/temporal_split_v3 \
+     --cache-dir /mnt/nvme/tfm_data --results-subdir cluster --instance-type m5dn.4xlarge'
+ray rsync-down cluster/ray-cpu-tfm.yaml \
+  /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_cpu.json \
+  benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_cpu.json
+ray down cluster/ray-cpu-tfm.yaml -y
+
+# GPU cluster (4x g6.4xlarge): fused sweep, then hybrid at the fused best config
+ray up cluster/ray-gpu-tfm.yaml -y
+ray exec cluster/ray-gpu-tfm.yaml \
+  'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/benchmark_read_tokenize.py \
+     --engine gpu --ray-address auto --data-uri s3://bobbwang-tfm-gpu-e2e/temporal_split_v3 \
+     --cache-dir /mnt/nvme/tfm_data --results-subdir cluster --instance-type g6.4xlarge'
+ray exec cluster/ray-gpu-tfm.yaml \
+  'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/benchmark_read_tokenize.py \
+     --engine hybrid --ray-address auto --data-uri s3://bobbwang-tfm-gpu-e2e/temporal_split_v3 \
+     --cache-dir /mnt/nvme/tfm_data --results-subdir cluster \
+     --block-sizes 8388608 --gpu-fractions 0.25 --instance-type g6.4xlarge'
+ray down cluster/ray-gpu-tfm.yaml -y
+```
+
+Cloud results (self-describing -- instance type, GPU model + VRAM, cuDF/cuPy/
+kvikio/pyarrow/Ray versions, per-node cache MB/s, read path, full sweep):
+`benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_{cpu,gpu,hybrid}.json`.
+
+## 10. Commits
 
 - Ray Data (`ray-worktree`, branch `data-gpu-direct-parquet-read`, `d812e2242d`):
   `read_parquet_gpu` + `gpu_parquet_datasource.py` (+ exports).
 - TFM project (main repo, branch `main`, `b1f344e`): on-device tokenizer,
   `benchmark_read_tokenize.py`, v3 result JSONs, `requirements-gpu.txt`.
+- Cloud run (main repo): `cluster/ray-{cpu,gpu}-tfm.yaml`, `src/gpu_read.py`
+  (stock-Ray `read_parquet_gpu` shim), `src/cloud_utils.py` (S3->NVMe cache +
+  cluster-metadata collector), `benchmark_read_tokenize.py` cluster/S3/cache
+  flags, and `benchmark_results/v3/cluster/` JSONs.

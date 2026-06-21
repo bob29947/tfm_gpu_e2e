@@ -1,0 +1,231 @@
+# CPU-only Ray cluster on AWS for the TFM read+tokenize CPU baseline
+# (transaction-foundation-model-with-ray). 4x m5dn.4xlarge, each 16 vCPU +
+# 64 GiB => 64 vCPU total -- the SAME 64-vCPU budget as the local CPU baseline
+# (which capped Ray at 64 CPUs), and the same node count as the 4x g6.4xlarge GPU
+# cluster (cluster/ray-gpu-tfm.yaml), minus the L4s. m5dn (vs m5) adds enhanced
+# networking + LOCAL NVMe instance storage, which we use as the S3 -> NVMe read
+# cache so the CPU read is apples-to-apples with the GPU cluster (both read the
+# same parquet from local NVMe, like the local runs read from local disk).
+#
+# This runs the CPU arm of benchmarks/benchmark_read_tokenize.py:
+#   read_parquet(13 cols) -> map_batches(cpu_tokenize_batch, pandas) -> materialize
+# on the v3 dataset (240M rows) uploaded to S3 by us.
+#
+# Stock Ray 2.55.1 CPU image + pandas/numpy/pyarrow/scikit-learn only -- NO
+# cudf/cupy (the CPU pipeline is GPU-free). Code is mounted to /home/ray/tfm;
+# the dataset comes from S3 (--data-uri) via the per-node NVMe cache (--cache-dir).
+# Run all `ray` commands from the repo root.
+#
+# Launch:
+#   ray up cluster/ray-cpu-tfm.yaml -y
+#
+# Verify Ray + CPUs (expect 64 CPU, 0 GPU):
+#   ray exec cluster/ray-cpu-tfm.yaml 'python -c "import ray; ray.init(address=\"auto\"); print(ray.cluster_resources())"'
+#
+# CPU read+tokenize baseline (S3 -> per-node NVMe cache -> read_parquet -> pandas tokenize):
+#   ray exec cluster/ray-cpu-tfm.yaml \
+#     'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/benchmark_read_tokenize.py \
+#        --engine cpu --ray-address auto \
+#        --data-uri s3://bobbwang-tfm-gpu-e2e/temporal_split_v3 \
+#        --cache-dir /mnt/nvme/tfm_data --results-subdir cluster \
+#        --instance-type m5dn.4xlarge 2>&1 | tee /home/ray/cpu_read_tokenize.log'
+#
+# Pull the result JSON back locally (into benchmarks/benchmark_results/v3/cluster/):
+#   ray rsync-down cluster/ray-cpu-tfm.yaml \
+#     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_cpu.json \
+#     benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_cpu.json
+#
+# Tear down:
+#   ray down cluster/ray-cpu-tfm.yaml -y
+
+cluster_name: ray-cpu-tfm-bobbwang
+
+# 4 total CPU nodes = 1 head + 3 workers (head is a full worker). For X total
+# nodes set top-level max_workers and the worker min/max_workers to X-1.
+max_workers: 3
+upscaling_speed: 1.0
+
+# Stock Ray 2.55.1 CPU image (no -gpu). No NVIDIA runtime / --gpus all.
+# /mnt/nvme is the host instance-store NVMe (mounted in initialization_commands),
+# bind-mounted in so the S3 read-cache lives on local NVMe inside the container.
+docker:
+    image: "rayproject/ray:2.55.1-py310"
+    container_name: "ray_container"
+    pull_before_run: True
+    run_options:
+        - --shm-size=24gb
+        - --ulimit nofile=65536:65536
+        # Bind the host instance-store NVMe (the DLAMI auto-mounts both ephemeral
+        # disks as a striped LVM at /opt/dlami/nvme) in as /mnt/nvme -> the S3 read
+        # cache lives on local NVMe inside the container.
+        - -v /opt/dlami/nvme:/mnt/nvme
+
+idle_timeout_minutes: 60
+
+provider:
+    type: aws
+    region: us-west-2
+    availability_zone: us-west-2a,us-west-2b
+    cache_stopped_nodes: False
+
+auth:
+    ssh_user: ubuntu
+
+available_node_types:
+    ray.head.default:
+        # FULL WORKER: empty `resources` lets the autoscaler inject the detected
+        # {"CPU":16} so the head schedules read/tokenize tasks exactly like the 3
+        # workers (1 head + 3 = 4 m5dn.4xlarge => 64 vCPU).
+        resources: {}
+        node_config:
+            InstanceType: m5dn.4xlarge
+            # Reuse the known-good Ubuntu 22.04 + Docker AMI from the GPU cluster
+            # (the GPU driver is simply dormant on a CPU instance). Proven to launch
+            # in this account/region.
+            ImageId: ami-0784c1a0dc19c0265
+            IamInstanceProfile:
+                Arn: arn:aws:iam::503960270539:instance-profile/ray-autoscaler-v1
+            # Let the Docker container (one extra network hop) reach IMDSv2 for the
+            # instance-role S3 creds; the default hop limit of 1 blocks containers,
+            # which makes in-container s3fs/boto fall back to unsigned requests.
+            MetadataOptions:
+                HttpEndpoint: enabled
+                HttpPutResponseHopLimit: 2
+                HttpTokens: optional
+            # 300 GiB gp3 root: object-store spill + scratch. The dataset read cache
+            # lives on the instance-store NVMe (/mnt/nvme), not here.
+            BlockDeviceMappings:
+                - DeviceName: /dev/sda1
+                  Ebs:
+                      VolumeSize: 300
+                      VolumeType: gp3
+                      Iops: 12000
+                      Throughput: 750
+            TagSpecifications:
+                - ResourceType: instance
+                  Tags:
+                      - { Key: Owner,   Value: bobbwang }
+                      - { Key: User,    Value: bobbwang }
+                      - { Key: Project, Value: ray-e2e }
+                      - { Key: Purpose, Value: tfm-cpu-read-tokenize-benchmark }
+                      - { Key: Cluster, Value: ray-cpu-tfm-bobbwang }
+                - ResourceType: volume
+                  Tags:
+                      - { Key: Owner,   Value: bobbwang }
+                      - { Key: User,    Value: bobbwang }
+                      - { Key: Project, Value: ray-e2e }
+                      - { Key: Purpose, Value: tfm-cpu-read-tokenize-benchmark }
+                      - { Key: Cluster, Value: ray-cpu-tfm-bobbwang }
+    ray.worker.default:
+        # Keep exactly 3 workers (4 total CPU nodes = 64 vCPU). See top-level max_workers.
+        min_workers: 3
+        max_workers: 3
+        resources: {}
+        node_config:
+            InstanceType: m5dn.4xlarge
+            ImageId: ami-0784c1a0dc19c0265
+            IamInstanceProfile:
+                Arn: arn:aws:iam::503960270539:instance-profile/ray-autoscaler-v1
+            # Let the Docker container (one extra network hop) reach IMDSv2 for the
+            # instance-role S3 creds; the default hop limit of 1 blocks containers,
+            # which makes in-container s3fs/boto fall back to unsigned requests.
+            MetadataOptions:
+                HttpEndpoint: enabled
+                HttpPutResponseHopLimit: 2
+                HttpTokens: optional
+            BlockDeviceMappings:
+                - DeviceName: /dev/sda1
+                  Ebs:
+                      VolumeSize: 300
+                      VolumeType: gp3
+                      Iops: 12000
+                      Throughput: 750
+            TagSpecifications:
+                - ResourceType: instance
+                  Tags:
+                      - { Key: Owner,   Value: bobbwang }
+                      - { Key: User,    Value: bobbwang }
+                      - { Key: Project, Value: ray-e2e }
+                      - { Key: Purpose, Value: tfm-cpu-read-tokenize-benchmark }
+                      - { Key: Cluster, Value: ray-cpu-tfm-bobbwang }
+                - ResourceType: volume
+                  Tags:
+                      - { Key: Owner,   Value: bobbwang }
+                      - { Key: User,    Value: bobbwang }
+                      - { Key: Project, Value: ray-e2e }
+                      - { Key: Purpose, Value: tfm-cpu-read-tokenize-benchmark }
+                      - { Key: Cluster, Value: ray-cpu-tfm-bobbwang }
+
+head_node_type: ray.head.default
+
+# Mount THIS repo (code only) to /home/ray/tfm so `from src ...` imports resolve
+# on every node. The dataset + outputs go through S3 (--data-uri) and the local
+# NVMe cache; the big local data/ dir is excluded from the up-sync.
+file_mounts: {
+    "/home/ray/tfm": ".",
+}
+
+rsync_exclude:
+    - "**/.git"
+    - "**/.git/**"
+    - "**/__pycache__"
+    - "**/__pycache__/**"
+    - "**/*.pyc"
+    - "**/.venv"
+    - "**/.venv/**"
+    - "data"
+    - "data/**"
+    - "benchmarks/benchmark_results/**"
+
+# Host setup (outside the container): ensure Docker, then mount the instance-store
+# NVMe at /mnt/nvme (the S3 read cache). The detection skips the root EBS disk and
+# any mounted device, formats the remaining instance-store NVMe, and mounts it;
+# if none is found it harmlessly falls back to the root fs.
+initialization_commands:
+    - |
+       if ! docker --version; then
+         curl -fsSL https://get.docker.com -o get-docker.sh
+         sudo sh get-docker.sh
+         sudo usermod -aG docker $USER
+         sudo systemctl restart docker -f
+       fi
+    - |
+       set -e
+       # The DLAMI auto-mounts the instance-store NVMe (striped LVM) at
+       # /opt/dlami/nvme; prefer it. Otherwise (bare AMI) detect an unmounted
+       # instance-store disk -- skipping the root EBS disk and anything already
+       # mounted -- format it, and mount it there ourselves.
+       sudo mkdir -p /opt/dlami/nvme
+       if ! mountpoint -q /opt/dlami/nvme; then
+         ROOT_SRC=$(findmnt -no SOURCE / || true)
+         ROOT_DISK=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | head -1 || true)
+         for DEV in $(lsblk -dpno NAME,TYPE | awk '$2=="disk"{print $1}'); do
+           BN=$(basename "$DEV")
+           [ "$BN" = "$ROOT_DISK" ] && continue
+           if lsblk -no MOUNTPOINT "$DEV" | grep -q . ; then continue; fi
+           sudo mkfs.ext4 -F -E nodiscard "$DEV" >/dev/null 2>&1 || true
+           sudo mount "$DEV" /opt/dlami/nvme && break
+         done
+       fi
+       sudo chmod 1777 /opt/dlami/nvme || true
+       df -h /opt/dlami/nvme || true
+
+# Stock Ray 2.55.1 (matches the launcher + repo) + the CPU benchmark deps only.
+# NO cudf/cupy -- the CPU pipeline is pure pandas/numpy. scikit-learn provides the
+# MurmurHash3 merchant hash; s3fs/fsspec/boto3 for the S3 -> NVMe cache.
+setup_commands:
+    - python -m pip install -U "ray[default]==2.55.1"
+    - python -m pip install -U "pyarrow>=17,<20" pandas numpy scikit-learn s3fs fsspec boto3 psutil
+
+head_setup_commands: []
+worker_setup_commands: []
+
+# Head is a FULL WORKER (no --num-cpus=0): it advertises its 16 vCPU and runs
+# tasks like the workers. --object-store-memory: 10 GiB on every node.
+head_start_ray_commands:
+    - ray stop
+    - ray start --head --port=6379 --object-manager-port=8076 --object-store-memory=10000000000 --autoscaling-config=~/ray_bootstrap_config.yaml --dashboard-host=0.0.0.0
+
+worker_start_ray_commands:
+    - ray stop
+    - ray start --address=$RAY_HEAD_IP:6379 --object-manager-port=8076 --object-store-memory=10000000000
