@@ -273,7 +273,7 @@ Best GPU config: `num_rows_per_block=8388608`, `num_gpus=0.25` (16 actors on 4 G
   Reading each chunk straight from S3 with `cudf.read_parquet("s3://...")` now works
   in-container -- pass the EC2 instance-role creds *synchronously* to cudf as
   `storage_options` (s3fs' async IMDS fetch otherwise falls back to unsigned/403) --
-  but it is a per-chunk network read and much slower than NVMe (Section 9.2). Stage
+  but it is a per-chunk network read and much slower than NVMe (Section 9.3). Stage
   S3 -> local NVMe once per node, then `cudf.read_parquet` from NVMe into VRAM.
 - **Start-up bound.** Reducing actor start-up (pre-warm, cached `runtime_env`,
   fewer/cheaper CuPy kernels) would raise the ratio further; larger datasets
@@ -351,7 +351,79 @@ the TL;DR / Section 1.)
   bottleneck; the 64-core pandas-tokenize throughput is. Removing the old 10 GiB
   cap cleaned up the config without moving the number.
 
-### 9.3 Cloud infra gotchas (baked into the cluster YAMLs)
+### 9.3 Why those numbers: "into VRAM" is a local-disk trick, and the spill is rate-bound
+
+Two results above are counter-intuitive: GPU-direct is the *slowest* engine
+straight from S3 (below hybrid), and a 1.85x bigger object store changed neither
+the CPU number nor the spill. Both share one root cause -- the win (or the waste)
+is in the **byte-delivery path**, not in Ray scheduling overhead.
+
+#### "Read into VRAM" needs a local block device -- S3 has none
+
+`read_parquet_gpu` is fast because cudf, via KvikIO/cuFile (GPUDirect Storage), can
+DMA bytes from a **local block device straight into VRAM**, skipping the host-RAM
+bounce buffer, then decode the Parquet pages on the device. NVMe *is* such a
+device. **S3 is not** -- it is a remote HTTP object store, and a GPU cannot DMA from
+a socket. The only route for S3 bytes is: `s3fs` (a CPU process) issues HTTP GETs
+into **host RAM**, then host RAM -> VRAM. That host hop is unavoidable.
+
+```mermaid
+flowchart LR
+  subgraph nvme [NVMe cache fast path]
+    N1[NVMe block device] -->|GDS DMA| N2[VRAM] --> N3[cudf decode on device]
+  end
+  subgraph s3 [S3 direct path]
+    H1[S3 over HTTP] -->|s3fs GETs| H2[host RAM] -->|H2D copy| H3[VRAM] --> H4[cudf decode]
+  end
+```
+
+So in *both* engines cudf decodes into VRAM; what differs is how the bytes reach
+the GPU. Over S3 the host hop is forced for GPU-direct **and** hybrid alike, so
+GPU-direct's whole advantage (skip host RAM) is gone before tokenize even starts --
+leaving only the S3 read itself to compare.
+
+#### Over S3, cudf's read is slower than Ray's read
+
+Both land bytes in host RAM, so the gap is purely the S3 reader -- and cudf's is the
+weaker one here:
+
+| | Hybrid / CPU (`ray.data.read_parquet`) | GPU-direct (`cudf.read_parquet("s3://...")`) |
+|---|---|---|
+| S3 client | pyarrow native **C++** (AWS C++ SDK) | **fsspec/s3fs** (Python over aiobotocore) |
+| Concurrency | many read tasks across all 64 CPUs | 16 actors, one chunk at a time (`batch_size=1`) |
+| Footer / metadata | once per file fragment | re-read per chunk (chattier range GETs) |
+| Fetch vs compute | streaming executor overlaps reads | actor blocks on each fetch; GPU stalls |
+| KvikIO / GDS | n/a | useless over a network path |
+
+cudf-from-S3 is *fewer, serial, chattier, Python-level* streams; Ray-from-S3 is
+*many, parallel, prefetching, C++* streams. That is why GPU-direct-from-S3 (5.77M)
+lands **below** hybrid-from-S3 (6.13M), while hybrid barely moves between NVMe and
+S3 (6.74M -> 6.13M; it is H2D + tokenize bound) and GPU-direct collapses
+(17.17M -> 5.77M; its read path is the only thing that changed). It is **not** a
+Ray-overhead difference -- both are the same actor-pool job shape -- it is the S3
+client library and access pattern.
+
+#### Why a bigger object store left the ~21 GiB spill unchanged
+
+Dropping the 10 GiB cap (-> ~18 GiB/node default, ~74 GiB aggregate) left the CPU
+number (1.69M) **and** the spill (~21 GiB across ~300 objects) essentially
+unchanged. The cap was never what forced the spill:
+
+- It is a **producer/consumer rate gap**, not a "store too small" problem.
+  pyarrow's parallel read decodes Arrow blocks far faster than the 64-core pandas
+  tokenizer drains them (~1.69M rows/s), so decoded read-output blocks queue up
+  between the read and tokenize stages.
+- How much queues up (and spills) is set by **Ray Data's streaming backpressure**
+  (a bounded inter-operator buffer) plus that rate gap -- not by the object-store
+  size, so a higher ceiling leaves the backlog (and the spill) about the same. The
+  store is also **per-node and not rebalanced**, so a read-ahead node spills locally
+  even while the cluster aggregate still has room.
+- It never mattered: spilled blocks hit the fast gp3 root and are read back
+  overlapped with compute, while wall-clock is pinned by the pandas tokenizer. To
+  cut the spill you would throttle the reader, speed up the consumer (the GPU path),
+  or drop the final `materialize()` -- more object-store RAM does none of these.
+
+### 9.4 Cloud infra gotchas (baked into the cluster YAMLs)
 
 - **Dev-wheel delivery.** The `rayproject/ray` image has no `aws` CLI, and
   `pip install --force-reinstall ray[default]` bumps `cryptography` (breaking the
@@ -382,7 +454,7 @@ the TL;DR / Section 1.)
 - **Launcher must match the cluster Ray version** -- drive `ray up/exec/down` with
   a Ray `3.0.0.dev0` launcher venv.
 
-### 9.4 Reproduction
+### 9.5 Reproduction
 
 Drive `ray up/exec/down` with a Ray `3.0.0.dev0` launcher venv (the launcher
 version must match the cluster).
