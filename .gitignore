@@ -6,6 +6,9 @@ __pycache__/
 
 # --- Virtualenv (recreate via requirements-cpu.txt + cloned-Ray dev-symlink) ---
 .venv/
+# Ray cluster-launcher venvs (slim ray[default]+boto3; version-matched to the
+# cluster, e.g. 3.0.0.dev0). Local build artifacts -- recreate with python -m venv.
+.venv-*/
 
 # --- Cloned Ray and its benchmark worktree ---
 # External, multi-GB, each with its own git history. The CPU benchmark runs on
