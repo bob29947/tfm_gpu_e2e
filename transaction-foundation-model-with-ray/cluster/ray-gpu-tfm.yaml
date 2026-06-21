@@ -193,8 +193,18 @@ head_node_type: ray.head.default
 # read_parquet_gpu shim src/gpu_read.py + the cuDF tokenizer src/tokenizer) resolve
 # on every node. Dataset + outputs go through S3 (--data-uri) and the NVMe cache;
 # the big local data/ dir is excluded from the up-sync.
+# Also ship the Ray 3.0.0.dev0 worktree (python/ray, ~54MB) to /home/ray/ray_dev
+# so setup_commands can dev-symlink its native read_parquet_gpu over the wheel
+# (the benchmark then uses ray.data.read_parquet_gpu, not the src/gpu_read.py shim),
+# and ship the ABI-matched dev WHEEL itself (kept under its real PEP 427 name) so we
+# install it locally -- the rayproject image has no aws CLI, and once the dev wheel
+# upgrades cryptography the image's boto3/botocore break, so a file_mount is the
+# only robust way to get the wheel onto every node. (The wheel also lives in S3 at
+# s3://bobbwang-tfm-gpu-e2e/wheels/ for provenance/reproduction.)
 file_mounts: {
     "/home/ray/tfm": ".",
+    "/home/ray/ray_dev": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/ray-worktree/python/ray",
+    "/home/ray/ray-3.0.0.dev0-cp310-cp310-manylinux2014_x86_64.whl": "/bobbwang/projects/vectorized_vs_naive_step3_dedup/wheels/ray-3.0.0.dev0-cp310-cp310-manylinux2014_x86_64.whl",
 }
 
 rsync_exclude:
@@ -205,8 +215,19 @@ rsync_exclude:
     - "**/*.pyc"
     - "**/.venv"
     - "**/.venv/**"
-    - "data"
-    - "data/**"
+    # Exclude the big local dataset/output dirs (~37G) from the /home/ray/tfm mount.
+    # These are ANCHORED to the mount root (leading /): bare "data"/"data/**" would
+    # also match the Ray worktree's ray/data PACKAGE in the /home/ray/ray_dev mount
+    # and break the read_parquet_gpu dev-symlink. ray/data has no TabFormer/
+    # decoder_corpus/embeddings/outputs subdirs, so these only bite the tfm mount.
+    - "/data/TabFormer"
+    - "/data/TabFormer/**"
+    - "/data/decoder_corpus"
+    - "/data/decoder_corpus/**"
+    - "/data/embeddings"
+    - "/data/embeddings/**"
+    - "/data/outputs"
+    - "/data/outputs/**"
     - "benchmarks/benchmark_results/**"
 
 # Host setup (outside the container): ensure Docker + the NVIDIA container toolkit
@@ -251,29 +272,42 @@ initialization_commands:
        sudo chmod 1777 /opt/dlami/nvme || true
        df -h /opt/dlami/nvme || true
 
-# Stock Ray 2.55.1 (matches the launcher + repo) + the GPU read+tokenize deps:
-# s3fs/fsspec/boto3 (S3 -> NVMe cache), pyarrow<20 (cuDF 25.06 cap), nvidia-ml-py
-# (per-node GPU metadata), scikit-learn (CPU parity hash). RAPIDS read stack:
-# cudf-cu12 25.06 (matches the local run) + kvikio-cu12 25.06 (GPUDirect/cuFile,
+# Ray 3.0.0.dev0 (the ABI-matched dev wheel, built at 73f6edeb9b) installed
+# VERBATIM from the file-mounted wheel -- NO source build -- then the file-mounted
+# worktree's data/ (commit d812e2242d = 73f6edeb9b + the pure-Python
+# read_parquet_gpu patch) is dev-symlinked over the wheel's ray/data so
+# ray.data.read_parquet_gpu is the native worktree impl (no src/gpu_read.py shim).
+# We scope setup-dev.py to `--allow data` (the worktree's only functional change vs
+# the wheel is in data/, and its rllib is a symlink that dangles when only
+# python/ray is mounted, which stock setup-dev would assert on).
+# NOTE: `--force-reinstall ray[default]` upgrades cryptography, which breaks the
+# image's older pyOpenSSL/botocore; the `-U ... boto3 pyOpenSSL` realigns them so
+# the benchmark's boto3-based S3 -> NVMe cache works again.
+# Then the GPU read+tokenize deps: s3fs/fsspec/boto3 (S3 -> NVMe cache), pyarrow<20
+# (cuDF 25.06 cap), nvidia-ml-py (per-node GPU metadata), scikit-learn (CPU parity
+# hash). RAPIDS read stack: cudf-cu12 25.06 + kvikio-cu12 25.06 (GPUDirect/cuFile,
 # falls back to GPU decode) + cupy-cuda12x[ctk] (the [ctk] extra bundles the CUDA
 # toolkit headers so the tokenizer's CuPy kernels JIT-compile on the workers).
 # NO rapidsmpf/ucxx -- this benchmark does no GPU shuffle.
 setup_commands:
-    - python -m pip install -U "ray[default]==2.55.1"
-    - python -m pip install -U numpy pandas "pyarrow>=17,<20" s3fs fsspec boto3 scipy psutil nvidia-ml-py scikit-learn
+    - python -m pip install --force-reinstall "ray[default] @ file:///home/ray/ray-3.0.0.dev0-cp310-cp310-manylinux2014_x86_64.whl"
+    - python /home/ray/ray_dev/setup-dev.py -y --allow data
+    - python -m pip install -U numpy pandas "pyarrow>=17,<20" s3fs fsspec boto3 pyOpenSSL scipy psutil nvidia-ml-py scikit-learn
     - python -m pip install -U --extra-index-url https://pypi.nvidia.com "cudf-cu12==25.6.*" "kvikio-cu12==25.6.*" "cupy-cuda12x[ctk]"
 
 head_setup_commands: []
 worker_setup_commands: []
 
 # Head is a FULL WORKER (no --num-cpus=0/--num-gpus=0): it advertises its 16 vCPU
-# + 1 L4 and runs tasks/actors like the workers. --object-store-memory: 10 GiB on
-# every node (the fused path returns compact token arrays, so object-store use is
-# modest; spills go to the 700 GiB gp3 root).
+# + 1 L4 and runs tasks/actors like the workers. DEFAULT object store (no
+# --object-store-memory cap): Ray sizes it at ~30% RAM (~19 GiB on g6.4xlarge's
+# 64 GiB), which fits in the 24gb shm. This matters most for hybrid (read ->
+# host Arrow -> H2D); the fused GPU path returns compact token arrays. Spills,
+# if any, go to the 700 GiB gp3 root.
 head_start_ray_commands:
     - ray stop
-    - ray start --head --port=6379 --object-manager-port=8076 --object-store-memory=10000000000 --autoscaling-config=~/ray_bootstrap_config.yaml --dashboard-host=0.0.0.0
+    - ray start --head --port=6379 --object-manager-port=8076 --autoscaling-config=~/ray_bootstrap_config.yaml --dashboard-host=0.0.0.0
 
 worker_start_ray_commands:
     - ray stop
-    - ray start --address=$RAY_HEAD_IP:6379 --object-manager-port=8076 --object-store-memory=10000000000
+    - ray start --address=$RAY_HEAD_IP:6379 --object-manager-port=8076

@@ -161,8 +161,17 @@ head_node_type: ray.head.default
 # Mount THIS repo (code only) to /home/ray/tfm so `from src ...` imports resolve
 # on every node. The dataset + outputs go through S3 (--data-uri) and the local
 # NVMe cache; the big local data/ dir is excluded from the up-sync.
+# Also ship the Ray 3.0.0.dev0 worktree (python/ray, ~54MB) to /home/ray/ray_dev
+# so setup_commands can dev-symlink its read_parquet_gpu patch over the wheel, and
+# ship the ABI-matched dev WHEEL itself (kept under its real PEP 427 name) so we
+# install it locally -- the rayproject image has no aws CLI, and once the dev wheel
+# upgrades cryptography the image's boto3/botocore break, so a file_mount is the
+# only robust way to get the wheel onto every node. (The wheel also lives in S3 at
+# s3://bobbwang-tfm-gpu-e2e/wheels/ for provenance/reproduction.)
 file_mounts: {
     "/home/ray/tfm": ".",
+    "/home/ray/ray_dev": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/ray-worktree/python/ray",
+    "/home/ray/ray-3.0.0.dev0-cp310-cp310-manylinux2014_x86_64.whl": "/bobbwang/projects/vectorized_vs_naive_step3_dedup/wheels/ray-3.0.0.dev0-cp310-cp310-manylinux2014_x86_64.whl",
 }
 
 rsync_exclude:
@@ -173,8 +182,19 @@ rsync_exclude:
     - "**/*.pyc"
     - "**/.venv"
     - "**/.venv/**"
-    - "data"
-    - "data/**"
+    # Exclude the big local dataset/output dirs (~37G) from the /home/ray/tfm mount.
+    # These are ANCHORED to the mount root (leading /): bare "data"/"data/**" would
+    # also match the Ray worktree's ray/data PACKAGE in the /home/ray/ray_dev mount
+    # and break the read_parquet_gpu dev-symlink. ray/data has no TabFormer/
+    # decoder_corpus/embeddings/outputs subdirs, so these only bite the tfm mount.
+    - "/data/TabFormer"
+    - "/data/TabFormer/**"
+    - "/data/decoder_corpus"
+    - "/data/decoder_corpus/**"
+    - "/data/embeddings"
+    - "/data/embeddings/**"
+    - "/data/outputs"
+    - "/data/outputs/**"
     - "benchmarks/benchmark_results/**"
 
 # Host setup (outside the container): ensure Docker, then mount the instance-store
@@ -210,22 +230,35 @@ initialization_commands:
        sudo chmod 1777 /opt/dlami/nvme || true
        df -h /opt/dlami/nvme || true
 
-# Stock Ray 2.55.1 (matches the launcher + repo) + the CPU benchmark deps only.
-# NO cudf/cupy -- the CPU pipeline is pure pandas/numpy. scikit-learn provides the
-# MurmurHash3 merchant hash; s3fs/fsspec/boto3 for the S3 -> NVMe cache.
+# Ray 3.0.0.dev0 (the ABI-matched dev wheel, built at 73f6edeb9b) installed
+# VERBATIM from the file-mounted wheel -- NO source build -- then the file-mounted
+# worktree's data/ (commit d812e2242d = 73f6edeb9b + the pure-Python
+# read_parquet_gpu patch) is dev-symlinked over the wheel's ray/data so the
+# GPU-direct read uses the worktree natively. We scope setup-dev.py to `--allow
+# data` because the worktree's only functional change vs the wheel is in data/,
+# and the worktree's rllib is a symlink that dangles when only python/ray is
+# mounted (stock setup-dev would assert on it).
+# NOTE: `--force-reinstall ray[default]` upgrades cryptography, which breaks the
+# image's older pyOpenSSL/botocore; the final `-U ... boto3 pyOpenSSL` realigns
+# them so the benchmark's boto3-based S3 -> NVMe cache works again.
+# Plus the CPU benchmark deps only -- NO cudf/cupy (pure pandas/numpy); scikit-learn
+# provides the MurmurHash3 merchant hash; s3fs/fsspec/boto3 for the S3 -> NVMe cache.
 setup_commands:
-    - python -m pip install -U "ray[default]==2.55.1"
-    - python -m pip install -U "pyarrow>=17,<20" pandas numpy scikit-learn s3fs fsspec boto3 psutil
+    - python -m pip install --force-reinstall "ray[default] @ file:///home/ray/ray-3.0.0.dev0-cp310-cp310-manylinux2014_x86_64.whl"
+    - python /home/ray/ray_dev/setup-dev.py -y --allow data
+    - python -m pip install -U "pyarrow>=17,<20" pandas numpy scikit-learn s3fs fsspec boto3 pyOpenSSL psutil
 
 head_setup_commands: []
 worker_setup_commands: []
 
 # Head is a FULL WORKER (no --num-cpus=0): it advertises its 16 vCPU and runs
-# tasks like the workers. --object-store-memory: 10 GiB on every node.
+# tasks like the workers. DEFAULT object store (no --object-store-memory cap):
+# Ray sizes it at ~30% RAM (~19 GiB on m5dn.4xlarge's 64 GiB), which fits in the
+# 24gb shm -- so the host-Arrow read is not throttled by the old 10 GiB cap.
 head_start_ray_commands:
     - ray stop
-    - ray start --head --port=6379 --object-manager-port=8076 --object-store-memory=10000000000 --autoscaling-config=~/ray_bootstrap_config.yaml --dashboard-host=0.0.0.0
+    - ray start --head --port=6379 --object-manager-port=8076 --autoscaling-config=~/ray_bootstrap_config.yaml --dashboard-host=0.0.0.0
 
 worker_start_ray_commands:
     - ray stop
-    - ray start --address=$RAY_HEAD_IP:6379 --object-manager-port=8076 --object-store-memory=10000000000
+    - ray start --address=$RAY_HEAD_IP:6379 --object-manager-port=8076

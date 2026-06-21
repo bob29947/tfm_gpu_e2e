@@ -1,9 +1,9 @@
 {
   "engine": "cpu",
   "dataset": "v3",
-  "timestamp": "2026-06-20T21:28:58",
-  "ray_version": "2.55.1",
-  "ray_data_path": "/home/ray/anaconda3/lib/python3.10/site-packages/ray/data/__init__.py",
+  "timestamp": "2026-06-20T23:33:19",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/home/ray/ray_dev/data/__init__.py",
   "num_cpus": 64,
   "num_gpus": 0,
   "splits": [
@@ -49,113 +49,113 @@
         "/mnt/nvme/tfm_data/test.parquet"
       ],
       "num_nodes": 4,
-      "wall_seconds": 8.13,
+      "wall_seconds": 9.51,
       "per_node": [
         {
-          "host": "ip-192-168-57-178",
+          "host": "ip-192-168-43-249",
           "dest": "/mnt/nvme/tfm_data",
           "files": [
             {
               "file": "train.parquet",
               "bytes": 2332745196,
-              "seconds": 5.33,
+              "seconds": 6.33,
               "skipped": false,
-              "MBps": 417.6
+              "MBps": 351.6
             },
             {
               "file": "val.parquet",
               "bytes": 296393446,
-              "seconds": 0.86,
+              "seconds": 0.81,
               "skipped": false,
-              "MBps": 326.9
+              "MBps": 348.2
             },
             {
               "file": "test.parquet",
               "bytes": 296457841,
-              "seconds": 0.76,
+              "seconds": 0.79,
               "skipped": false,
-              "MBps": 372.5
+              "MBps": 356.0
             }
           ]
         },
         {
-          "host": "ip-192-168-35-17",
+          "host": "ip-192-168-34-226",
           "dest": "/mnt/nvme/tfm_data",
           "files": [
             {
               "file": "train.parquet",
               "bytes": 2332745196,
-              "seconds": 5.45,
+              "seconds": 5.27,
               "skipped": false,
-              "MBps": 408.2
+              "MBps": 422.2
             },
             {
               "file": "val.parquet",
               "bytes": 296393446,
-              "seconds": 0.72,
+              "seconds": 0.7,
               "skipped": false,
-              "MBps": 391.2
+              "MBps": 402.2
             },
             {
               "file": "test.parquet",
               "bytes": 296457841,
-              "seconds": 0.74,
+              "seconds": 0.98,
               "skipped": false,
-              "MBps": 384.5
+              "MBps": 288.0
             }
           ]
         },
         {
-          "host": "ip-192-168-52-58",
+          "host": "ip-192-168-56-183",
           "dest": "/mnt/nvme/tfm_data",
           "files": [
             {
               "file": "train.parquet",
               "bytes": 2332745196,
-              "seconds": 5.46,
+              "seconds": 5.58,
               "skipped": false,
-              "MBps": 407.6
+              "MBps": 398.7
             },
             {
               "file": "val.parquet",
               "bytes": 296393446,
               "seconds": 0.69,
               "skipped": false,
-              "MBps": 407.1
+              "MBps": 410.2
             },
             {
               "file": "test.parquet",
               "bytes": 296457841,
-              "seconds": 0.78,
+              "seconds": 0.74,
               "skipped": false,
-              "MBps": 363.9
+              "MBps": 384.4
             }
           ]
         },
         {
-          "host": "ip-192-168-35-153",
+          "host": "ip-192-168-53-249",
           "dest": "/mnt/nvme/tfm_data",
           "files": [
             {
               "file": "train.parquet",
               "bytes": 2332745196,
-              "seconds": 5.28,
+              "seconds": 6.31,
               "skipped": false,
-              "MBps": 421.3
+              "MBps": 352.7
             },
             {
               "file": "val.parquet",
               "bytes": 296393446,
-              "seconds": 0.86,
+              "seconds": 0.81,
               "skipped": false,
-              "MBps": 329.5
+              "MBps": 350.8
             },
             {
               "file": "test.parquet",
               "bytes": 296457841,
-              "seconds": 0.75,
+              "seconds": 0.79,
               "skipped": false,
-              "MBps": 377.5
+              "MBps": 357.5
             }
           ]
         }
@@ -172,7 +172,7 @@
     "total_cpus": 64,
     "total_gpus": 0,
     "versions": {
-      "ray": "2.55.1",
+      "ray": "3.0.0.dev0",
       "cudf": null,
       "cupy": "13.4.0",
       "kvikio": null,
@@ -184,7 +184,7 @@
     },
     "per_node": [
       {
-        "hostname": "ip-192-168-57-178",
+        "hostname": "ip-192-168-43-249",
         "instance_type": "m5dn.4xlarge",
         "cpu_count": 16,
         "gpu": {
@@ -194,7 +194,7 @@
           "mem_total_gib": null
         },
         "versions": {
-          "ray": "2.55.1",
+          "ray": "3.0.0.dev0",
           "cudf": null,
           "cupy": "13.4.0",
           "kvikio": null,
@@ -206,7 +206,7 @@
         }
       },
       {
-        "hostname": "ip-192-168-35-17",
+        "hostname": "ip-192-168-34-226",
         "instance_type": "m5dn.4xlarge",
         "cpu_count": 16,
         "gpu": {
@@ -216,7 +216,7 @@
           "mem_total_gib": null
         },
         "versions": {
-          "ray": "2.55.1",
+          "ray": "3.0.0.dev0",
           "cudf": null,
           "cupy": "13.4.0",
           "kvikio": null,
@@ -228,7 +228,7 @@
         }
       },
       {
-        "hostname": "ip-192-168-52-58",
+        "hostname": "ip-192-168-56-183",
         "instance_type": "m5dn.4xlarge",
         "cpu_count": 16,
         "gpu": {
@@ -238,7 +238,7 @@
           "mem_total_gib": null
         },
         "versions": {
-          "ray": "2.55.1",
+          "ray": "3.0.0.dev0",
           "cudf": null,
           "cupy": "13.4.0",
           "kvikio": null,
@@ -250,7 +250,7 @@
         }
       },
       {
-        "hostname": "ip-192-168-35-153",
+        "hostname": "ip-192-168-53-249",
         "instance_type": "m5dn.4xlarge",
         "cpu_count": 16,
         "gpu": {
@@ -260,7 +260,7 @@
           "mem_total_gib": null
         },
         "versions": {
-          "ray": "2.55.1",
+          "ray": "3.0.0.dev0",
           "cudf": null,
           "cupy": "13.4.0",
           "kvikio": null,
@@ -276,8 +276,8 @@
   "results": [
     {
       "rows": 240000000,
-      "read_tokenize_s": 141.475,
-      "rows_per_s": 1696409,
+      "read_tokenize_s": 141.818,
+      "rows_per_s": 1692308,
       "split": "train+val+test"
     }
   ]

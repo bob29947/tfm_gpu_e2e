@@ -399,6 +399,59 @@ Cloud results (self-describing -- instance type, GPU model + VRAM, cuDF/cuPy/
 kvikio/pyarrow/Ray versions, per-node cache MB/s, read path, full sweep):
 `benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_{cpu,gpu,hybrid}.json`.
 
+### 9.5 Full-parity re-run on worktree Ray 3.0.0.dev0 (default object store; cold; + S3-direct)
+
+We re-ran the v3 benchmark end-to-end on the **worktree Ray `3.0.0.dev0`** -- the
+ABI-matched dev wheel (built at `73f6edeb9b`) installed *verbatim* from a file-mount
+(no source build), with the worktree's `ray/data` (commit `d812e2242d` = `73f6edeb9b`
++ the pure-Python `read_parquet_gpu` patch) dev-symlinked over the wheel via
+`setup-dev.py --allow data`. So the GPU-direct read is Ray's **native**
+`ray.data.read_parquet_gpu`, not the `src/gpu_read.py` shim. We also dropped the
+`--object-store-memory=10g` cap, so Ray uses its **DEFAULT object store** (~18 GiB/node,
+~72-74 GiB cluster-wide), and captured **both** read paths (S3 -> local NVMe cache, and
+straight-from-S3). Every result JSON records `ray_version=3.0.0.dev0` and a
+`ray_data_path` under `/home/ray/ray_dev`.
+
+This is about **provenance/conditions, not a speedup.** Unlike the §9.1 sweep (whose
+"best" was *warm* -- the last of nine configs), here every config is a single **cold**
+run. The CPU pipeline has no GPU JIT, so to keep the comparison apples-to-apples each
+GPU/hybrid run is preceded by a cluster-wide wipe of the CuPy/CUDA kernel caches -- the
+GPU number therefore *includes* its own one-time kernel-compile cost (no warm-up
+advantage). That is why GPU-direct lands at ~17.2M here vs the warm 19.12M in §9.1:
+same engine, colder (more conservative) conditions.
+
+| Pipeline | Local 4xV100 (§9.1) | Cloud 4xL4, NVMe cache (dev Ray, cold) | Cloud 4xL4, S3-direct (dev Ray, cold) |
+|---|---|---|---|
+| CPU baseline | 2.23M (1.00x) | 1.69M (1.00x) | 1.69M (1.00x) |
+| Hybrid (read -> RAM -> H2D -> GPU) | 5.75M (2.58x) | 6.74M (3.98x) | 6.13M (3.62x) |
+| GPU-direct (read -> VRAM) | 12.37M (5.54x) | **17.17M (10.15x)** | 5.77M (3.41x) |
+
+(rows/s; x = vs that column's cold CPU baseline. 240M rows, one fused job over
+train+val+test, `B=8,388,608`, `num_gpus=0.25` => 16 actors on 4 L4s.)
+
+- **GPU-direct from NVMe = 17.17M rows/s (10.15x the cold CPU)** -- same ballpark as the
+  prior warm 19.12M; the gap is the cold one-time CuPy kernel JIT, not Ray 3.0 vs 2.55.
+  disk->VRAM benefit (GPU-direct / hybrid) = **2.55x** from NVMe.
+- **S3-direct is much slower for GPU-direct (5.77M -- even below hybrid-S3's 6.13M).**
+  Reading each row-chunk with `cudf.read_parquet("s3://...")` is a per-chunk network read
+  through s3fs, so the disk->VRAM advantage evaporates; it only pays off from fast local
+  NVMe. Hybrid/CPU read S3 through Ray/pyarrow's parallel C++ reader, so they barely move
+  between cache and S3.
+- **`cudf.read_parquet("s3://...")` now works in-container.** The earlier "S3-direct into
+  cuDF is impractical (403/unsigned)" caveat was s3fs' *async* IMDS credential fetch
+  falling back to unsigned. Passing the EC2 instance-role creds *synchronously* (boto3
+  frozen creds) to cudf as `storage_options` makes the read signed and correct -- so the
+  GPU-direct S3 path is now obtainable (just slow). Planning (`pq.read_metadata`) uses
+  pyarrow's native `s3://` resolution.
+- **The default object store did NOT lift the CPU baseline** (1.69M, ~identical to the
+  §9.1 10 GiB-cap 1.70M). The host-Arrow read still spills (~21 GiB even with the ~72 GiB
+  aggregate store -- the decoded 240M-row intermediate exceeds RAM), but spilling was
+  never the CPU bottleneck; the 64-core pandas-tokenize throughput is. Removing the cap
+  cleaned up the config without moving the number.
+
+S3-direct result JSONs live alongside the cache ones under
+`benchmark_results/v3/cluster_s3/read_tokenize_benchmark_{cpu,gpu,hybrid}.json`.
+
 ## 10. Commits
 
 - Ray Data (`ray-worktree`, branch `data-gpu-direct-parquet-read`, `d812e2242d`):
@@ -409,3 +462,9 @@ kvikio/pyarrow/Ray versions, per-node cache MB/s, read path, full sweep):
   (stock-Ray `read_parquet_gpu` shim), `src/cloud_utils.py` (S3->NVMe cache +
   cluster-metadata collector), `benchmark_read_tokenize.py` cluster/S3/cache
   flags, and `benchmark_results/v3/cluster/` JSONs.
+- Parity re-run (main repo, §9.5): `cluster/ray-{cpu,gpu}-tfm.yaml` now install the
+  worktree Ray `3.0.0.dev0` dev wheel (file-mounted) + dev-symlink `ray/data`, use
+  the default object store, and anchor the dataset rsync excludes so the worktree's
+  `ray/data` package ships; `benchmark_read_tokenize.py` gains signed-creds cudf
+  `storage_options` so GPU-direct reads `s3://` in-container; results in
+  `benchmark_results/v3/cluster/` (NVMe, dev Ray) and `.../cluster_s3/` (S3-direct).

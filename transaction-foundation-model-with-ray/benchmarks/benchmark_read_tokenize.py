@@ -147,7 +147,7 @@ def _resolve_read_parquet_gpu():
 
 
 def _time_hybrid(paths, num_rows_per_block: int, num_gpus: float, concurrency: int,
-                 filesystem=None, cufile_policy=None) -> dict:
+                 filesystem=None, cufile_policy=None, read_kwargs=None) -> dict:
     """CPU read into host RAM, then GPU tokenize.
 
     Standard ``read_parquet`` decodes parquet into host Arrow blocks in the object
@@ -186,7 +186,7 @@ def _time_hybrid(paths, num_rows_per_block: int, num_gpus: float, concurrency: i
 
 
 def _time_gpu(paths, num_rows_per_block: int, num_gpus: float, concurrency: int,
-              filesystem=None, cufile_policy="KVIKIO") -> dict:
+              filesystem=None, cufile_policy="KVIKIO", read_kwargs=None) -> dict:
     from src.ray_tokenize import GPUTokenizer
 
     read_gpu = _resolve_read_parquet_gpu()
@@ -202,6 +202,7 @@ def _time_gpu(paths, num_rows_per_block: int, num_gpus: float, concurrency: int,
         concurrency=concurrency,
         filesystem=filesystem,        # S3 listing/metadata for --read-source s3
         cufile_policy=cufile_policy,  # LIBCUDF_CUFILE_POLICY on the read actors
+        read_kwargs=read_kwargs,      # e.g. cudf storage_options (signed S3 creds)
     ).materialize()
     dt = time.time() - t0
     n = ds.count()
@@ -231,7 +232,8 @@ def run_cpu(make_paths, splits, per_split: bool) -> dict:
 
 
 def run_gpu_like(engine: str, make_paths, splits, sweep, num_gpus_total: int,
-                 per_split: bool, filesystem=None, cufile_policy="KVIKIO") -> dict:
+                 per_split: bool, filesystem=None, cufile_policy="KVIKIO",
+                 read_kwargs=None) -> dict:
     timer = _time_gpu if engine == "gpu" else _time_hybrid
     desc = ("read_parquet_gpu, disk->VRAM" if engine == "gpu"
             else "read_parquet (RAM) -> H2D -> GPU tokenize")
@@ -246,7 +248,8 @@ def run_gpu_like(engine: str, make_paths, splits, sweep, num_gpus_total: int,
                 recs = []
                 for s in splits:
                     rec = timer(make_paths([s]), B, frac, concurrency,
-                                filesystem=filesystem, cufile_policy=cufile_policy)
+                                filesystem=filesystem, cufile_policy=cufile_policy,
+                                read_kwargs=read_kwargs)
                     rec["split"] = s
                     recs.append(rec)
                 cfg = {"block": B, "gpu_fraction": frac, "concurrency": concurrency, "splits": recs,
@@ -255,7 +258,8 @@ def run_gpu_like(engine: str, make_paths, splits, sweep, num_gpus_total: int,
                 cfg["rows_per_s"] = round(cfg["rows"] / cfg["read_tokenize_s"]) if cfg["read_tokenize_s"] else None
             else:
                 rec = timer(make_paths(splits), B, frac, concurrency,
-                            filesystem=filesystem, cufile_policy=cufile_policy)
+                            filesystem=filesystem, cufile_policy=cufile_policy,
+                            read_kwargs=read_kwargs)
                 cfg = {"block": B, "gpu_fraction": frac, "concurrency": concurrency, **rec}
             print(f"  B={B:>9,} frac={frac:<6} actors={concurrency:>2} | "
                   f"rows={cfg['rows']:>12,} read+tok {cfg['read_tokenize_s']:7.2f}s "
@@ -362,6 +366,7 @@ def main() -> None:
         "cache" if args.cache_dir else ("s3" if args.data_uri else "local"))
     filesystem = None
     cache_meta = None
+    gpu_storage_options = None  # cudf S3 creds (signed) for --engine gpu --read-source s3
 
     if read_source == "cache":
         if not (args.data_uri and args.cache_dir):
@@ -379,8 +384,23 @@ def main() -> None:
         if not args.data_uri:
             raise SystemExit("--read-source s3 requires --data-uri")
         import pyarrow.fs as pafs
-        filesystem = pafs.S3FileSystem(
-            region=os.environ.get("AWS_DEFAULT_REGION", "us-west-2"))
+        region = os.environ.get("AWS_DEFAULT_REGION", "us-west-2")
+        filesystem = pafs.S3FileSystem(region=region)
+        # GPU-direct decodes each chunk with cudf.read_parquet(s3://...), which
+        # routes through s3fs whose ASYNC IMDS credential fetch falls back to
+        # unsigned (403) inside the container. Resolve the EC2 instance-role creds
+        # synchronously (boto3) and hand them to cudf as storage_options so the
+        # read is signed. read_parquet_gpu then plans chunks via pyarrow
+        # (pq.read_metadata auto-resolves s3://), so no pyarrow filesystem is
+        # passed to the GPU reader (a pyarrow fs rejects the s3:// scheme in paths).
+        try:
+            import boto3
+            _fc = boto3.Session().get_credentials().get_frozen_credentials()
+            gpu_storage_options = {"key": _fc.access_key, "secret": _fc.secret_key,
+                                   "token": _fc.token,
+                                   "client_kwargs": {"region_name": region}}
+        except Exception as _e:
+            print(f"  WARN could not resolve S3 creds for cudf storage_options: {_e}")
         uri = args.data_uri.rstrip("/")
         def make_paths(splits):
             return [f"{uri}/{s}.parquet" for s in splits]
@@ -420,10 +440,17 @@ def main() -> None:
         if "cpu" in engines:
             reports["cpu"] = run_cpu(make_paths, args.splits, args.per_split)
         if "gpu" in engines:
+            # On S3, give cudf signed creds (storage_options) and let read_parquet_gpu
+            # plan via pyarrow's native s3:// resolution (no pyarrow fs, which would
+            # reject the s3:// scheme in get_file_info).
+            gpu_fs = None if read_source == "s3" else filesystem
+            gpu_read_kwargs = ({"storage_options": gpu_storage_options}
+                               if (read_source == "s3" and gpu_storage_options) else None)
             reports["gpu"] = run_gpu_like("gpu", make_paths, args.splits, sweep,
                                           num_gpus_total, args.per_split,
-                                          filesystem=filesystem,
-                                          cufile_policy=args.cufile_policy)
+                                          filesystem=gpu_fs,
+                                          cufile_policy=args.cufile_policy,
+                                          read_kwargs=gpu_read_kwargs)
         if "hybrid" in engines:
             reports["hybrid"] = run_gpu_like("hybrid", make_paths, args.splits, sweep,
                                              num_gpus_total, args.per_split)

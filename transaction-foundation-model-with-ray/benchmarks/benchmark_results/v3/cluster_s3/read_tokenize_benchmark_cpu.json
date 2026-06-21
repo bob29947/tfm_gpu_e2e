@@ -1,0 +1,159 @@
+{
+  "engine": "cpu",
+  "dataset": "v3",
+  "timestamp": "2026-06-20T23:36:31",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/home/ray/ray_dev/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 0,
+  "splits": [
+    "train",
+    "val",
+    "test"
+  ],
+  "per_split": false,
+  "columns": [
+    "User",
+    "Card",
+    "Year",
+    "Month",
+    "Day",
+    "Time",
+    "Amount",
+    "Use Chip",
+    "Merchant Name",
+    "Merchant State",
+    "Zip",
+    "MCC",
+    "Is Fraud?"
+  ],
+  "ray_address": "auto",
+  "instance_type": "m5dn.4xlarge",
+  "read": {
+    "source": "s3-direct:s3://bobbwang-tfm-gpu-e2e/temporal_split_v3",
+    "read_source": "s3",
+    "data_uri": "s3://bobbwang-tfm-gpu-e2e/temporal_split_v3",
+    "cache_dir": null,
+    "cufile_policy": null,
+    "cache_stats": null
+  },
+  "environment": {
+    "num_nodes": 4,
+    "instance_types": [
+      "m5dn.4xlarge"
+    ],
+    "gpu_model": null,
+    "gpu_mem_gib_per_device": null,
+    "total_cpus": 64,
+    "total_gpus": 0,
+    "versions": {
+      "ray": "3.0.0.dev0",
+      "cudf": null,
+      "cupy": "13.4.0",
+      "kvikio": null,
+      "pyarrow": "19.0.1",
+      "pandas": "2.3.3",
+      "numpy": "1.26.4",
+      "scikit-learn": "1.7.2",
+      "s3fs": "2026.6.0"
+    },
+    "per_node": [
+      {
+        "hostname": "ip-192-168-43-249",
+        "instance_type": "m5dn.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [],
+          "count": 0,
+          "mem_total_bytes": null,
+          "mem_total_gib": null
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": null,
+          "cupy": "13.4.0",
+          "kvikio": null,
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "1.26.4",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-34-226",
+        "instance_type": "m5dn.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [],
+          "count": 0,
+          "mem_total_bytes": null,
+          "mem_total_gib": null
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": null,
+          "cupy": "13.4.0",
+          "kvikio": null,
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "1.26.4",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-56-183",
+        "instance_type": "m5dn.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [],
+          "count": 0,
+          "mem_total_bytes": null,
+          "mem_total_gib": null
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": null,
+          "cupy": "13.4.0",
+          "kvikio": null,
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "1.26.4",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-53-249",
+        "instance_type": "m5dn.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [],
+          "count": 0,
+          "mem_total_bytes": null,
+          "mem_total_gib": null
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": null,
+          "cupy": "13.4.0",
+          "kvikio": null,
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "1.26.4",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      }
+    ]
+  },
+  "results": [
+    {
+      "rows": 240000000,
+      "read_tokenize_s": 141.913,
+      "rows_per_s": 1691182,
+      "split": "train+val+test"
+    }
+  ]
+}

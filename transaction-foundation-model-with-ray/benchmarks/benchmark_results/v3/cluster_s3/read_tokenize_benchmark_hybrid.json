@@ -1,0 +1,184 @@
+{
+  "engine": "hybrid",
+  "dataset": "v3",
+  "timestamp": "2026-06-21T00:25:03",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/home/ray/ray_dev/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 4,
+  "splits": [
+    "train",
+    "val",
+    "test"
+  ],
+  "per_split": false,
+  "columns": [
+    "User",
+    "Card",
+    "Year",
+    "Month",
+    "Day",
+    "Time",
+    "Amount",
+    "Use Chip",
+    "Merchant Name",
+    "Merchant State",
+    "Zip",
+    "MCC",
+    "Is Fraud?"
+  ],
+  "ray_address": "auto",
+  "instance_type": "g6.4xlarge",
+  "read": {
+    "source": "s3-direct:s3://bobbwang-tfm-gpu-e2e/temporal_split_v3",
+    "read_source": "s3",
+    "data_uri": "s3://bobbwang-tfm-gpu-e2e/temporal_split_v3",
+    "cache_dir": null,
+    "cufile_policy": "KVIKIO",
+    "cache_stats": null
+  },
+  "environment": {
+    "num_nodes": 4,
+    "instance_types": [
+      "g6.4xlarge"
+    ],
+    "gpu_model": "NVIDIA L4",
+    "gpu_mem_gib_per_device": 22.5,
+    "total_cpus": 64,
+    "total_gpus": 4,
+    "versions": {
+      "ray": "3.0.0.dev0",
+      "cudf": "25.6.0",
+      "cupy": "14.1.1",
+      "kvikio": "25.6.0",
+      "pyarrow": "19.0.1",
+      "pandas": "2.2.3",
+      "numpy": "2.2.6",
+      "scikit-learn": "1.7.2",
+      "s3fs": "2026.6.0"
+    },
+    "per_node": [
+      {
+        "hostname": "ip-192-168-41-249",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.6.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.6.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-45-94",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.6.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.6.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-58-229",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.6.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.6.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-46-60",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.6.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.6.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      }
+    ]
+  },
+  "num_gpus_total": 4,
+  "configs": [
+    {
+      "block": 8388608,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 39.152,
+      "rows_per_s": 6129925,
+      "num_rows_per_block": 8388608,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    }
+  ],
+  "best": {
+    "block": 8388608,
+    "gpu_fraction": 0.25,
+    "concurrency": 16,
+    "rows": 240000000,
+    "read_tokenize_s": 39.152,
+    "rows_per_s": 6129925,
+    "num_rows_per_block": 8388608,
+    "num_gpus": 0.25,
+    "actors_per_gpu": 4.0
+  }
+}
