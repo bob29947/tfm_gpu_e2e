@@ -1,0 +1,175 @@
+{
+  "engine": "isolated",
+  "dataset": "v3",
+  "timestamp": "2026-06-22T23:53:34",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/ray-worktree/python/ray/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 4,
+  "num_gpus_shuffle": 4,
+  "splits": [
+    "train"
+  ],
+  "shuffle_net": "cloud-like",
+  "ucx_tls": "^cuda_ipc",
+  "cpu_default_shuffle_strategy": "ShuffleStrategy.HASH_SHUFFLE",
+  "input": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/transaction-foundation-model-with-ray/data/TabFormer/tokenized_v3",
+  "rmm_pool_size": "auto",
+  "spill_memory_limit": "auto",
+  "instance_type": null,
+  "environment": {
+    "num_nodes": 1,
+    "instance_types": [],
+    "gpu_model": "Tesla V100-SXM3-32GB-H",
+    "gpu_mem_gib_per_device": 32.0,
+    "total_cpus": 64,
+    "total_gpus": 4,
+    "versions": {
+      "ray": "3.0.0.dev0",
+      "cudf": "25.10.0",
+      "cupy": "14.1.1",
+      "kvikio": "25.10.0",
+      "pyarrow": "19.0.1",
+      "pandas": "2.2.3",
+      "numpy": "2.2.6",
+      "scikit-learn": "1.7.2",
+      "s3fs": null
+    },
+    "per_node": [
+      {
+        "hostname": "dgx2h0194.nsv.sjc4.nvmetal.net",
+        "instance_type": null,
+        "cpu_count": 96,
+        "gpu": {
+          "names": [
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H"
+          ],
+          "count": 16,
+          "mem_total_bytes": 34359738368,
+          "mem_total_gib": 32.0
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.10.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.10.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": null
+        }
+      }
+    ]
+  },
+  "num_partitions": 8,
+  "results": [
+    {
+      "in_rows": 191957576,
+      "out_seqs": 614874,
+      "shuffle_s": 18.492,
+      "build_s": 8.779,
+      "write_s": 4.046,
+      "total_s": 31.317,
+      "rows_per_s": 6129553,
+      "num_partitions": 8,
+      "build_fraction": 0.5,
+      "build_concurrency": 8,
+      "materialize_s": 5.814,
+      "timed": "groupby+build+write (read excluded)",
+      "split": "train"
+    }
+  ],
+  "total_in_rows": 191957576,
+  "total_s": 31.317,
+  "rows_per_s": 6129501,
+  "sweep": [
+    {
+      "num_partitions": 4,
+      "engine": "isolated",
+      "results": [
+        {
+          "in_rows": 191957576,
+          "out_seqs": 614874,
+          "shuffle_s": 20.505,
+          "build_s": 10.645,
+          "write_s": 4.342,
+          "total_s": 35.493,
+          "rows_per_s": 5408304,
+          "num_partitions": 4,
+          "build_fraction": 0.5,
+          "build_concurrency": 8,
+          "materialize_s": 6.094,
+          "timed": "groupby+build+write (read excluded)",
+          "split": "train"
+        }
+      ],
+      "total_in_rows": 191957576,
+      "total_s": 35.493,
+      "rows_per_s": 5408322
+    },
+    {
+      "num_partitions": 8,
+      "engine": "isolated",
+      "results": [
+        {
+          "in_rows": 191957576,
+          "out_seqs": 614874,
+          "shuffle_s": 18.492,
+          "build_s": 8.779,
+          "write_s": 4.046,
+          "total_s": 31.317,
+          "rows_per_s": 6129553,
+          "num_partitions": 8,
+          "build_fraction": 0.5,
+          "build_concurrency": 8,
+          "materialize_s": 5.814,
+          "timed": "groupby+build+write (read excluded)",
+          "split": "train"
+        }
+      ],
+      "total_in_rows": 191957576,
+      "total_s": 31.317,
+      "rows_per_s": 6129501
+    },
+    {
+      "num_partitions": 16,
+      "engine": "isolated",
+      "results": [
+        {
+          "in_rows": 191957576,
+          "out_seqs": 614874,
+          "shuffle_s": 18.685,
+          "build_s": 10.28,
+          "write_s": 4.322,
+          "total_s": 33.288,
+          "rows_per_s": 5766538,
+          "num_partitions": 16,
+          "build_fraction": 0.5,
+          "build_concurrency": 8,
+          "materialize_s": 5.911,
+          "timed": "groupby+build+write (read excluded)",
+          "split": "train"
+        }
+      ],
+      "total_in_rows": 191957576,
+      "total_s": 33.288,
+      "rows_per_s": 5766570
+    }
+  ]
+}

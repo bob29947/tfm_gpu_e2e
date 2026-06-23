@@ -1,0 +1,585 @@
+diff --git a/python/ray/data/_internal/gpu_shuffle/api.py b/python/ray/data/_internal/gpu_shuffle/api.py
+new file mode 100644
+index 0000000000..2cc7ed3a09
+--- /dev/null
++++ b/python/ray/data/_internal/gpu_shuffle/api.py
+@@ -0,0 +1,74 @@
++"""User-facing entry point for the fused GPU groupby (shuffle + on-device map +
++GPU write), the back-half analogue of ``ray.data.read_parquet_gpu``.
++
++Implemented additively on top of the existing ``GPUShuffleOperator`` via a single
++``GPUShuffleMapWrite`` logical op, so it is PR-friendly and leaves the plain
++``ShuffleStrategy.GPU_SHUFFLE`` path unchanged.
++"""
++
++from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Union
++
++if TYPE_CHECKING:
++    from ray.data.dataset import Dataset
++
++
++def gpu_groupby_map_write(
++    ds: "Dataset",
++    key_columns: Union[str, List[str]],
++    *,
++    transform_fn: Optional[Callable] = None,
++    output_path: Optional[str] = None,
++    num_partitions: Optional[int] = None,
++    write_kwargs: Optional[Dict[str, Any]] = None,
++    should_sort: bool = True,
++    columns: Optional[List[str]] = None,
++) -> "Dataset":
++    """Fused GPU groupby: hash-shuffle ``ds`` by ``key_columns`` (rapidsmpf + UCXX,
++    one full-GPU rank per GPU), then -- while each output partition is still
++    resident in VRAM inside the shuffle rank -- apply ``transform_fn`` on device and
++    (if ``output_path`` is set) GPU-write each partition to Parquet.
++
++    The downstream map and the parquet encode run *inside* the full-GPU shuffle rank
++    (no separate fractional-GPU actor pool, no host Arrow block between stages).
++
++    Args:
++        ds: Input dataset (rows for the same key may be in any block; the shuffle
++            co-locates them).
++        key_columns: Column(s) to hash-shuffle / group on.
++        transform_fn: Callable applied on-device to each output partition's
++            ``cudf.DataFrame`` (after key-sort), returning a ``cudf.DataFrame``
++            (e.g. ``build_sequences_gpu``). ``None`` == plain repartition.
++        output_path: If set, each partition is ``cudf.to_parquet``'d straight from
++            device to this directory and the dataset yields a per-partition manifest
++            (``path``, ``num_rows``) instead of the data.
++        num_partitions: Number of hash partitions (defaults to
++            ``DataContext.default_hash_shuffle_parallelism``). More/smaller
++            partitions -> finer intra-rank pipelining and lower peak VRAM.
++        write_kwargs: Extra kwargs forwarded to ``cudf.to_parquet``.
++        should_sort: Sort each partition by ``key_columns`` before the transform
++            (groups become contiguous; ``transform_fn`` may re-sort internally).
++        columns: Input column names (defaults to auto-capture from the first
++            shuffled block).
++
++    Returns:
++        A lazy ``Dataset``: the manifest (when writing) or the transformed rows.
++    """
++    from ray.data._internal.gpu_shuffle.logical_ops import GPUShuffleMapWrite
++    from ray.data._internal.logical.interfaces import LogicalPlan
++    from ray.data.dataset import Dataset
++
++    if isinstance(key_columns, str):
++        key_columns = [key_columns]
++
++    op = GPUShuffleMapWrite(
++        ds._logical_plan.dag,
++        tuple(key_columns),
++        num_partitions=num_partitions,
++        should_sort=should_sort,
++        transform_fn=transform_fn,
++        output_path=output_path,
++        write_kwargs=write_kwargs,
++        columns=columns,
++    )
++    logical_plan = LogicalPlan(op, ds.context)
++    return Dataset._from_parent(ds, logical_plan)
+diff --git a/python/ray/data/_internal/gpu_shuffle/hash_shuffle.py b/python/ray/data/_internal/gpu_shuffle/hash_shuffle.py
+index af3345d66b..f7e751a565 100644
+--- a/python/ray/data/_internal/gpu_shuffle/hash_shuffle.py
++++ b/python/ray/data/_internal/gpu_shuffle/hash_shuffle.py
+@@ -46,6 +46,112 @@ logger = logging.getLogger(__name__)
+ # Arrow schema metadata key for the rapidsmpf partition ID.
+ _GPU_PARTITION_ID_KEY = b"_gpu_partition_id"
+ 
++
++def _profile_enabled() -> bool:
++    """True if per-phase profiling of the GPU shuffle rank is requested."""
++    import os
++
++    return os.environ.get("RAY_GPU_SHUFFLE_PROFILE", "") not in ("", "0", "false", "False")
++
++
++def _gpu_write_workers() -> int:
++    """Number of background threads used to overlap the per-partition GPU Parquet
++    write with the next partition's extract+transform (latency hiding).
++
++    Each rank streams its output partitions out of ``finish_and_extract`` serially;
++    a partition's ``cudf.to_parquet`` (GPU encode + host disk I/O) otherwise blocks
++    the rank from assembling/transforming the next partition. Writing on a small
++    thread pool lets the disk-I/O portion (which releases the GIL) overlap the next
++    partition's GPU work. ``1`` restores the fully-serial behaviour. Tune down for
++    very large per-partition outputs (more concurrent writes => higher peak VRAM,
++    since each in-flight output stays resident until its file is flushed)."""
++    import os
++
++    try:
++        return max(1, int(os.environ.get("RAY_GPU_SHUFFLE_WRITE_WORKERS", "2")))
++    except ValueError:
++        return 2
++
++
++def _gpu_write_parquet(cdf, fpath: str, write_kwargs: Dict) -> None:
++    """Encode a device DataFrame straight to a Parquet file (run on a writer thread)."""
++    cdf.to_parquet(fpath, index=False, **write_kwargs)
++
++
++class _PhaseProfiler:
++    """Accumulates wall-clock per phase (extract / assemble / sort / build / write)
++    inside a single ``finish_and_extract`` rank.
++
++    When ``enabled`` it ``deviceSynchronize``s at each :meth:`mark` so async GPU work
++    is attributed to the phase that launched it (this serialises the GPU, so it is
++    opt-in via ``RAY_GPU_SHUFFLE_PROFILE`` and OFF for throughput runs). When
++    disabled every method is a cheap no-op.
++    """
++
++    _PHASES = ("extract", "assemble", "sort", "build", "write")
++
++    def __init__(self, enabled: bool = False):
++        self.enabled = enabled
++        self._phase = {p: 0.0 for p in self._PHASES}
++        self._n_parts = 0
++        self._n_rows = 0
++        self._t = None
++        self._insert_t = 0.0
++        self._insert_rows = 0
++        self._insert_blocks = 0
++        self._insert_wall = 0.0
++        if enabled:
++            import cupy  # noqa: F401  (validate availability up front)
++
++    def set_insert(self, insert_t: float, insert_rows: int, insert_blocks: int,
++                   insert_wall: float = 0.0) -> None:
++        self._insert_t = insert_t
++        self._insert_rows = insert_rows
++        self._insert_blocks = insert_blocks
++        self._insert_wall = insert_wall
++
++    def tick(self) -> None:
++        if not self.enabled:
++            return
++        self._t = time.perf_counter()
++
++    def mark(self, phase: str) -> None:
++        if not self.enabled:
++            return
++        import cupy as cp
++
++        cp.cuda.runtime.deviceSynchronize()
++        now = time.perf_counter()
++        self._phase[phase] += now - self._t
++        self._t = now
++        if phase == "write":
++            self._n_parts += 1
++
++    def add_rows(self, nrows: int) -> None:
++        if self.enabled:
++            self._n_rows += int(nrows)
++
++    def report(self, log) -> None:
++        if not self.enabled:
++            return
++        total = sum(self._phase.values())
++        parts = " | ".join(f"{p} {self._phase[p]:.2f}s" for p in self._PHASES)
++        rps = (self._n_rows / total) if total > 0 else 0.0
++        idle = max(0.0, self._insert_wall - self._insert_t)
++        ins = (
++            f"insert wall {self._insert_wall:.2f}s "
++            f"(compute {self._insert_t:.2f}s + idle {idle:.2f}s, "
++            f"{self._insert_blocks} blk, {self._insert_rows} rows) -> "
++        )
++        msg = (
++            f"[GPU-RANK-PROFILE] {ins}extract-loop {self._n_parts} parts, "
++            f"{self._n_rows} rows, {total:.2f}s: {parts} ({rps:,.0f} rows/s/rank)"
++        )
++        # print() (not logger.info) so it survives the benchmark's ERROR log level;
++        # Ray forwards actor stdout to the driver.
++        print(msg, flush=True)
++        log.info(msg)
++
+ # ---------------------------------------------------------------------------
+ # GPU shuffle actor
+ # ---------------------------------------------------------------------------
+@@ -75,6 +181,10 @@ class GPUShuffleActor:
+         rmm_pool_size: Union[int, str, None] = None,
+         spill_memory_limit: Union[int, str, None] = "auto",
+         should_sort: bool = False,
++        transform_fn: Optional[typing.Callable] = None,
++        output_path: Optional[str] = None,
++        write_kwargs: Optional[Dict[str, typing.Any]] = None,
++        partition_basename: str = "part",
+     ):
+         from ray.data._internal.gpu_shuffle.rapidsmpf_backend import (
+             BulkRapidsMPFShuffler,
+@@ -91,6 +201,22 @@ class GPUShuffleActor:
+         self._key_columns = key_columns
+         self._should_sort = should_sort
+         self._arrow_schema = None
++        # Optional FUSED on-device map + GPU write applied per output partition in
++        # finish_and_extract (keeps the partition in VRAM: shuffle -> transform ->
++        # cudf.to_parquet, no host Arrow block between stages). Defaults preserve the
++        # plain repartition behaviour.
++        self._transform_fn = transform_fn
++        self._output_path = output_path
++        self._write_kwargs = dict(write_kwargs) if write_kwargs else {}
++        self._partition_basename = partition_basename
++        # Insert-phase profiling counters (populated in insert_batch when profiling
++        # is enabled; reported once at the top of finish_and_extract).
++        self._profile = _profile_enabled()
++        self._insert_t = 0.0
++        self._insert_rows = 0
++        self._insert_blocks = 0
++        self._first_insert_perf = None
++        self._last_insert_perf = None
+ 
+     # ------------------------------------------------------------------
+     # UCXX communicator setup
+@@ -137,6 +263,9 @@ class GPUShuffleActor:
+         """
+         import cudf
+ 
++        if self._profile and self._first_insert_perf is None:
++            self._first_insert_perf = time.perf_counter()
++        _t0 = time.perf_counter() if self._profile else None
+         table = BlockAccessor.for_block(block).to_arrow()
+         df = cudf.DataFrame.from_arrow(table)
+         if self._columns is None:
+@@ -146,7 +275,17 @@ class GPUShuffleActor:
+             # save arrow schema from first batch
+             self._arrow_schema = table.schema
+         self._shuffler.insert_chunk(table=df, column_names=self._columns)
+-        return len(df)
++        n = len(df)
++        if self._profile:
++            import cupy as cp
++
++            cp.cuda.runtime.deviceSynchronize()
++            now = time.perf_counter()
++            self._insert_t += now - _t0
++            self._last_insert_perf = now
++            self._insert_rows += n
++            self._insert_blocks += 1
++        return n
+ 
+     def finish_and_extract(self) -> Iterator:
+         """Signal insertion is done, then yield one Arrow Table per output partition.
+@@ -164,28 +303,109 @@ class GPUShuffleActor:
+         """
+         self._shuffler.insert_finished()
+ 
++        import os
++        from concurrent.futures import ThreadPoolExecutor
++
++        import cudf
+         import pyarrow as pa
+         from rapidsmpf.utils.cudf import pylibcudf_to_cudf_dataframe
+ 
+         from ray.data.block import BlockExecStats, BlockMetadataWithSchema
+ 
++        fused = self._transform_fn is not None
++        writing = self._output_path is not None
++
++        # Overlap the per-partition GPU write with the next partition's extract+build
++        # (latency hiding). Disabled under profiling so per-phase attribution stays
++        # accurate (the writer thread would otherwise hide the write time).
++        write_workers = _gpu_write_workers() if (writing and not self._profile) else 1
++        write_pool = (
++            ThreadPoolExecutor(max_workers=write_workers) if write_workers > 1 else None
++        )
++        write_futures = []
++
++        # Optional per-phase profiling (opt-in via RAY_GPU_SHUFFLE_PROFILE). When on,
++        # we deviceSynchronize around each phase so the attribution is accurate; this
++        # serialises GPU work, so leave it OFF for throughput runs.
++        prof = _PhaseProfiler(enabled=self._profile)
++        insert_wall = (
++            (self._last_insert_perf - self._first_insert_perf)
++            if (self._first_insert_perf is not None and self._last_insert_perf is not None)
++            else 0.0
++        )
++        prof.set_insert(
++            self._insert_t, self._insert_rows, self._insert_blocks, insert_wall
++        )
++
++        prof.tick()
+         for partition_id, partition in self._shuffler.extract():
++            prof.mark("extract")
+             exec_stats_builder = BlockExecStats.builder()
++            # Assemble the shuffled partition on-device (None == no rows routed).
++            # rapidsmpf's extract() already returns an owned, freshly unpacked+concat
++            # table, and `partition` stays referenced for the rest of the loop body, so
++            # the cudf view is safe to consume directly -- no defensive deep copy (which
++            # would transiently double the partition's VRAM footprint).
+             if partition.num_columns() == 0:
+-                # rapidsmpf returns a zero-column table when no rows were
+-                # routed to this partition. Emit an empty arrow table, so every
+-                # partition id produces exactly one block, so downstream queues
+-                # that require contiguous key ranges (e.g. ReorderingBundleQueue)
+-                # don't stall.
++                cdf = None
++            else:
++                cdf = pylibcudf_to_cudf_dataframe(partition, column_names=self._columns)
++            prof.mark("assemble")
++            if cdf is not None and self._should_sort and len(cdf) > 0:
++                cdf = cdf.sort_values(by=self._key_columns)
++            prof.mark("sort")
++
++            # FUSED on-device map (e.g. build_sequences): stays in VRAM, no host
++            # Arrow block between shuffle and transform.
++            if fused:
++                if cdf is None and self._arrow_schema is not None:
++                    cdf = cudf.DataFrame.from_arrow(self._arrow_schema.empty_table())
++                if cdf is not None:
++                    cdf = self._transform_fn(cdf)
++            prof.mark("build")
++
++            if writing:
++                # FUSED GPU write: encode straight from device to NVMe, return only
++                # a tiny manifest (path, num_rows) so the bulky output never crosses
++                # back to host. Every partition id still yields exactly one block.
++                nrows = 0 if cdf is None else len(cdf)
++                if nrows > 0:
++                    fpath = os.path.join(
++                        self._output_path,
++                        f"{self._partition_basename}_{partition_id:05d}.parquet",
++                    )
++                    # The manifest (path, num_rows) is known before the bytes hit
++                    # disk, so submit the write to a background thread and yield the
++                    # manifest now; all writes are joined before the generator returns
++                    # (so nothing reads a half-written file). cdf is passed by value so
++                    # it stays resident until its file is flushed.
++                    if write_pool is not None:
++                        write_futures.append(
++                            write_pool.submit(
++                                _gpu_write_parquet, cdf, fpath, self._write_kwargs
++                            )
++                        )
++                    else:
++                        _gpu_write_parquet(cdf, fpath, self._write_kwargs)
++                    block = pa.table(
++                        {"path": pa.array([fpath], type=pa.string()),
++                         "num_rows": pa.array([nrows], type=pa.int64())}
++                    )
++                else:
++                    block = pa.table(
++                        {"path": pa.array([], type=pa.string()),
++                         "num_rows": pa.array([], type=pa.int64())}
++                    )
++                prof.add_rows(nrows)
++            elif cdf is None:
++                # Empty partition, no transform/write: emit an empty arrow table so
++                # every partition id produces exactly one block (ReorderingBundleQueue
++                # requires contiguous keys).
+                 block = pa.Table.from_pylist([], schema=self._arrow_schema)
+             else:
+-                cdf = pylibcudf_to_cudf_dataframe(
+-                    partition, column_names=self._columns
+-                ).copy(deep=True)
+-                # Caveat: The following operation copies the data to CPU memory, unless we use Arrow CUDA.
+-                if self._should_sort and len(cdf) > 0:
+-                    cdf = cdf.sort_values(by=self._key_columns)
++                # Caveat: to_arrow copies device -> host (unless Arrow CUDA).
+                 block = cdf.to_arrow(preserve_index=False)
++            prof.mark("write")
+ 
+             existing_metadata = block.schema.metadata or {}
+             tagged_schema = block.schema.with_metadata(
+@@ -204,6 +424,16 @@ class GPUShuffleActor:
+                 block_meta.metadata, schema=tagged_schema
+             )
+             yield pickle.dumps(bm)
++            prof.tick()  # exclude the driver round-trip from the next extract phase
++
++        # Join all background writes so the actor task only completes once every
++        # partition file is flushed (and any write error is surfaced here).
++        if write_pool is not None:
++            for fut in write_futures:
++                fut.result()
++            write_pool.shutdown(wait=True)
++
++        prof.report(logger)
+ 
+ 
+ def _wait_for_refs_with_timeout(
+@@ -264,6 +494,10 @@ class GPURankPool:
+         setup_timeout_s: float,
+         should_sort: bool = False,
+         label_selector: Optional[Dict[str, str]] = None,
++        transform_fn: Optional[typing.Callable] = None,
++        output_path: Optional[str] = None,
++        write_kwargs: Optional[Dict[str, typing.Any]] = None,
++        partition_basename: str = "part",
+     ):
+         self._nranks = nranks
+         self._total_nparts = total_nparts
+@@ -274,6 +508,10 @@ class GPURankPool:
+         self._setup_timeout_s = setup_timeout_s
+         self._should_sort = should_sort
+         self._label_selector = label_selector
++        self._transform_fn = transform_fn
++        self._output_path = output_path
++        self._write_kwargs = write_kwargs
++        self._partition_basename = partition_basename
+         self._actors: List[ActorHandle] = []
+         self._shutdown: bool = False
+ 
+@@ -325,6 +563,10 @@ class GPURankPool:
+                 rmm_pool_size=self._rmm_pool_size,
+                 spill_memory_limit=self._spill_memory_limit,
+                 should_sort=self._should_sort,
++                transform_fn=self._transform_fn,
++                output_path=self._output_path,
++                write_kwargs=self._write_kwargs,
++                partition_basename=self._partition_basename,
+             )
+             for _ in range(self._nranks)
+         ]
+@@ -439,6 +681,9 @@ class GPUShuffleOperator(PhysicalOperator, SubProgressBarMixin):
+         columns: Optional[List[str]] = None,
+         num_partitions: Optional[int] = None,
+         should_sort: bool = False,
++        transform_fn: Optional[typing.Callable] = None,
++        output_path: Optional[str] = None,
++        write_kwargs: Optional[Dict[str, typing.Any]] = None,
+     ):
+         nranks = _derive_num_gpu_ranks(data_context)
+         target_num_partitions = (
+@@ -447,9 +692,10 @@ class GPUShuffleOperator(PhysicalOperator, SubProgressBarMixin):
+         # rapidsmpf requires total_nparts >= nranks
+         target_num_partitions = max(target_num_partitions, nranks)
+ 
++        fused = transform_fn is not None or output_path is not None
+         super().__init__(
+             name=(
+-                f"GPUShuffle("
++                f"{'GPUShuffleMapWrite' if fused else 'GPUShuffle'}("
+                 f"key_columns={key_columns}, "
+                 f"num_partitions={target_num_partitions})"
+             ),
+@@ -457,8 +703,15 @@ class GPUShuffleOperator(PhysicalOperator, SubProgressBarMixin):
+             data_context=data_context,
+         )
+ 
++        if output_path is not None:
++            # Create the output dir once on the driver so concurrent ranks don't race.
++            import os
++
++            os.makedirs(output_path, exist_ok=True)
++
+         self._key_columns = key_columns
+         self._num_partitions = target_num_partitions
++        self._output_path = output_path
+         self._rank_pool = GPURankPool(
+             nranks=nranks,
+             total_nparts=target_num_partitions,
+@@ -469,6 +722,9 @@ class GPUShuffleOperator(PhysicalOperator, SubProgressBarMixin):
+             setup_timeout_s=data_context.gpu_shuffle_setup_timeout_s,
+             should_sort=should_sort,
+             label_selector=data_context.execution_options.label_selector,
++            transform_fn=transform_fn,
++            output_path=output_path,
++            write_kwargs=write_kwargs,
+         )
+ 
+         self._next_block_idx: int = 0
+diff --git a/python/ray/data/_internal/gpu_shuffle/logical_ops.py b/python/ray/data/_internal/gpu_shuffle/logical_ops.py
+new file mode 100644
+index 0000000000..b764d03977
+--- /dev/null
++++ b/python/ray/data/_internal/gpu_shuffle/logical_ops.py
+@@ -0,0 +1,43 @@
++from typing import Any, Callable, Dict, List, Optional, Tuple
++
++from ray.data._internal.logical.interfaces import LogicalOperator
++from ray.data._internal.logical.operators.all_to_all_operator import AbstractAllToAll
++
++
++class GPUShuffleMapWrite(AbstractAllToAll):
++    """Logical op for a FUSED GPU groupby.
++
++    Hash-shuffles the input by ``key_columns`` (rapidsmpf + UCXX, one full-GPU rank
++    per GPU), then -- inside the same shuffle rank, while each output partition is
++    still resident in VRAM -- optionally applies an on-device ``transform_fn`` (e.g.
++    ``build_sequences_gpu``) and optionally GPU-writes each partition to Parquet
++    (``cudf.to_parquet``). When ``output_path`` is set the operator emits a tiny
++    per-partition manifest (``path``, ``num_rows``) instead of the bulky output, so
++    the data never crosses back to a host Arrow block.
++
++    This is the back-half analogue of ``read_parquet_gpu``: a fused, VRAM-resident
++    GPU operator built additively on the existing ``GPUShuffleOperator``. It does
++    NOT preserve the input schema (the transform changes columns), so unlike
++    ``Repartition`` it is intentionally not a ``LogicalOperatorPreservesSchema``.
++    """
++
++    def __init__(
++        self,
++        input_op: LogicalOperator,
++        key_columns: Tuple[str, ...],
++        *,
++        num_partitions: Optional[int] = None,
++        should_sort: bool = True,
++        transform_fn: Optional[Callable] = None,
++        output_path: Optional[str] = None,
++        write_kwargs: Optional[Dict[str, Any]] = None,
++        columns: Optional[List[str]] = None,
++    ):
++        super().__init__(input_op, num_outputs=num_partitions, name="GPUShuffleMapWrite")
++        object.__setattr__(self, "key_columns", tuple(key_columns))
++        object.__setattr__(self, "num_partitions", num_partitions)
++        object.__setattr__(self, "should_sort", should_sort)
++        object.__setattr__(self, "transform_fn", transform_fn)
++        object.__setattr__(self, "output_path", output_path)
++        object.__setattr__(self, "write_kwargs", write_kwargs)
++        object.__setattr__(self, "columns", columns)
+diff --git a/python/ray/data/_internal/planner/plan_all_to_all_op.py b/python/ray/data/_internal/planner/plan_all_to_all_op.py
+index 5bf3d8d9c7..ab6a970aed 100644
+--- a/python/ray/data/_internal/planner/plan_all_to_all_op.py
++++ b/python/ray/data/_internal/planner/plan_all_to_all_op.py
+@@ -91,6 +91,40 @@ def _plan_hash_shuffle_aggregate(
+     )
+ 
+ 
++def _plan_gpu_shuffle_map_write(
++    data_context: DataContext,
++    logical_op,
++    input_physical_op: PhysicalOperator,
++) -> PhysicalOperator:
++    """Plan a fused GPU groupby (shuffle + on-device transform + GPU write)."""
++    from ray.data._internal.gpu_shuffle.hash_shuffle import GPUShuffleOperator
++
++    # All ranks must know the input columns up front: ranks that receive no input
++    # block (and so never auto-capture columns in insert_batch) still extract and
++    # reconstruct shuffled partitions. Infer from the input op's schema at plan time.
++    columns = logical_op.columns
++    if columns is None:
++        input_logical = logical_op.input_dependencies[0]
++        schema = (
++            input_logical.infer_schema()
++            if hasattr(input_logical, "infer_schema")
++            else None
++        )
++        columns = list(schema.names) if schema is not None else None
++
++    return GPUShuffleOperator(
++        input_physical_op,
++        data_context,
++        key_columns=tuple(logical_op.key_columns),
++        columns=columns,
++        num_partitions=logical_op.num_partitions,
++        should_sort=logical_op.should_sort,
++        transform_fn=logical_op.transform_fn,
++        output_path=logical_op.output_path,
++        write_kwargs=logical_op.write_kwargs,
++    )
++
++
+ def plan_all_to_all_op(
+     op: AbstractAllToAll,
+     physical_children: List[PhysicalOperator],
+@@ -104,6 +138,11 @@ def plan_all_to_all_op(
+     assert len(physical_children) == 1
+     input_physical_dag = physical_children[0]
+ 
++    from ray.data._internal.gpu_shuffle.logical_ops import GPUShuffleMapWrite
++
++    if isinstance(op, GPUShuffleMapWrite):
++        return _plan_gpu_shuffle_map_write(data_context, op, input_physical_dag)
++
+     if isinstance(op, RandomizeBlocks):
+         fn = generate_randomize_blocks_fn(op, data_context)
+         # Randomize block order does not actually compute anything, so we

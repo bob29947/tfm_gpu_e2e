@@ -24,12 +24,16 @@ for _d in (RAW_DIR, SPLIT_DIR, TOKENIZED_DIR, MODEL_DIR, EMBED_DIR, OUTPUT_DIR):
 GPU_PIP = [
     "torch==2.12.0",
     "transformers==5.9.0",
-    "cudf-cu12==25.6.*",
+    "cudf-cu12==25.10.*",
+    "kvikio-cu12==25.10.*",
+    # Back-half GPU groupby/map_groups via ShuffleStrategy.GPU_SHUFFLE (rapidsmpf+UCXX).
+    "rapidsmpf-cu12==25.10.*",
+    "ucxx-cu12==0.46.*",
     "cupy-cuda12x",
     "xgboost==3.0.*",
     "scikit-learn",
     "pandas",
-    "pyarrow",
+    "pyarrow>=17,<20",
 ]
 
 # Absolute path to the `src` package dir.

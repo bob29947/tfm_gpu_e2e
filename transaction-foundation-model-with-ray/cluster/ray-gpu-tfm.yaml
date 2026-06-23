@@ -7,8 +7,9 @@
 # Ray is the worktree's 3.0.0.dev0 dev wheel (ABI-matched, built at 73f6edeb9b),
 # installed VERBATIM from a file-mounted wheel; the worktree's ray/data (commit
 # d812e2242d = + the read_parquet_gpu patch) is dev-symlinked over it, so the
-# GPU-direct read is Ray's NATIVE ray.data.read_parquet_gpu. RAPIDS here is
-# cudf/cupy/kvikio only -- NO rapidsmpf/ucxx (this pipeline does no GPU shuffle).
+# GPU-direct read is Ray's NATIVE ray.data.read_parquet_gpu, and the back-half
+# fused GPU groupby is Ray's GPUShuffleOperator (rapidsmpf + UCXX). RAPIDS 25.10:
+# cudf/cupy/kvikio (read+tokenize) + rapidsmpf/ucxx (GPU shuffle).
 #
 # READ PATH (the point of the GPU run): S3 -> local NVMe cache -> VRAM. Reading
 # from S3 is "never direct" into VRAM, so we first sync the v3 parquet from S3 to
@@ -283,17 +284,18 @@ initialization_commands:
 # NOTE: `--force-reinstall ray[default]` upgrades cryptography, which breaks the
 # image's older pyOpenSSL/botocore; the `-U ... boto3 pyOpenSSL` realigns them so
 # the benchmark's boto3-based S3 -> NVMe cache works again.
-# Then the GPU read+tokenize deps: s3fs/fsspec/boto3 (S3 -> NVMe cache), pyarrow<20
-# (cuDF 25.06 cap), nvidia-ml-py (per-node GPU metadata), scikit-learn (CPU parity
-# hash). RAPIDS read stack: cudf-cu12 25.06 + kvikio-cu12 25.06 (GPUDirect/cuFile,
-# falls back to GPU decode) + cupy-cuda12x[ctk] (the [ctk] extra bundles the CUDA
-# toolkit headers so the tokenizer's CuPy kernels JIT-compile on the workers).
-# NO rapidsmpf/ucxx -- this benchmark does no GPU shuffle.
+# Then the GPU deps: s3fs/fsspec/boto3 (S3 -> NVMe cache), pyarrow<20 (cuDF cap),
+# nvidia-ml-py (per-node GPU metadata), scikit-learn (CPU parity hash). RAPIDS is
+# pinned to 25.10 (read+tokenize stack: cudf-cu12 + kvikio-cu12 (GPUDirect/cuFile)
+# + cupy-cuda12x[ctk] for the tokenizer's JIT kernels) PLUS the back-half GPU
+# shuffle stack: rapidsmpf-cu12 25.10 + ucxx-cu12 0.46 (rapidsmpf needs the
+# integrations.cudf.partition.unspill_partitions added in 25.10). Across 4 single-
+# GPU g6 nodes the UCXX shuffle rides the node network (TCP; set UCX_TLS as needed).
 setup_commands:
     - python -m pip install --force-reinstall "ray[default] @ file:///home/ray/ray-3.0.0.dev0-cp310-cp310-manylinux2014_x86_64.whl"
     - python /home/ray/ray_dev/setup-dev.py -y --allow data
     - python -m pip install -U numpy pandas "pyarrow>=17,<20" s3fs fsspec boto3 pyOpenSSL scipy psutil nvidia-ml-py scikit-learn
-    - python -m pip install -U --extra-index-url https://pypi.nvidia.com "cudf-cu12==25.6.*" "kvikio-cu12==25.6.*" "cupy-cuda12x[ctk]"
+    - python -m pip install -U --extra-index-url https://pypi.nvidia.com "cudf-cu12==25.10.*" "kvikio-cu12==25.10.*" "cupy-cuda12x[ctk]" "rapidsmpf-cu12==25.10.*" "ucxx-cu12==0.46.*"
 
 head_setup_commands: []
 worker_setup_commands: []
