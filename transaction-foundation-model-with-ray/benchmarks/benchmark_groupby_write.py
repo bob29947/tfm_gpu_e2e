@@ -125,11 +125,33 @@ def _out_dir(base: Path, engine: str, split: str) -> str:
     return str(base / f"_bench_out_{engine}" / split)
 
 
+def _reset_out_dir(out_dir: str, on_cluster: bool) -> None:
+    """Clear the output dir before a run. On a multi-node cluster the write
+    scatters part files across each node's local NVMe and the fused operator only
+    creates the dir on the driver, so reset (rmtree + makedirs) it on EVERY node;
+    locally a driver-side rmtree is enough (the writers create the dir)."""
+    if on_cluster:
+        from src.cloud_utils import reset_dir_all_nodes
+        reset_dir_all_nodes(out_dir)
+    else:
+        shutil.rmtree(out_dir, ignore_errors=True)
+
+
+def _count_out_rows(out_dir: str, on_cluster: bool) -> int:
+    """Count written rows. On a cluster the parts are scattered on per-node NVMe, so
+    sum Parquet footers across all nodes; locally a single read is correct."""
+    if on_cluster:
+        from src.cloud_utils import count_rows_all_nodes
+        return count_rows_all_nodes(out_dir)
+    import ray.data
+    return ray.data.read_parquet(out_dir).count()
+
+
 # --------------------------------------------------------------------------- #
 # Engines (each times one split; clock covers groupby -> build -> write)
 # --------------------------------------------------------------------------- #
 def _time_cpu(in_dir: str, out_dir: str, n_in: int, *, default_shuffle_strategy=None,
-              input_blocks=None) -> dict:
+              input_blocks=None, on_cluster=False) -> dict:
     import ray
     import ray.data
     from ray.data.context import DataContext
@@ -141,7 +163,7 @@ def _time_cpu(in_dir: str, out_dir: str, n_in: int, *, default_shuffle_strategy=
     # set GPU_SHUFFLE.)
     if default_shuffle_strategy is not None:
         DataContext.get_current()._shuffle_strategy = default_shuffle_strategy
-    shutil.rmtree(out_dir, ignore_errors=True)
+    _reset_out_dir(out_dir, on_cluster)
 
     # Materialize the first-half output into Ray's object store BEFORE the clock
     # (un-timed): the back half consumes already-in-memory data, not the Parquet read.
@@ -157,7 +179,7 @@ def _time_cpu(in_dir: str, out_dir: str, n_in: int, *, default_shuffle_strategy=
     )
     seqs.write_parquet(out_dir)
     dt = time.time() - t0
-    n_out = ray.data.read_parquet(out_dir).count()
+    n_out = _count_out_rows(out_dir, on_cluster)
     return {"in_rows": n_in, "out_seqs": n_out, "total_s": round(dt, 3),
             "rows_per_s": round(n_in / dt) if dt > 0 else None,
             "materialize_s": round(materialize_s, 3),
@@ -166,7 +188,8 @@ def _time_cpu(in_dir: str, out_dir: str, n_in: int, *, default_shuffle_strategy=
 
 def _time_isolated(in_dir: str, out_dir: str, n_in: int, *, num_partitions: int,
                    num_gpus: int, build_fraction: float, build_concurrency: int,
-                   rmm_pool_size, spill_memory_limit, input_blocks=None) -> dict:
+                   rmm_pool_size, spill_memory_limit, input_blocks=None,
+                   on_cluster=False) -> dict:
     import ray
     import ray.data
     from ray.data import ActorPoolStrategy
@@ -179,7 +202,7 @@ def _time_isolated(in_dir: str, out_dir: str, n_in: int, *, num_partitions: int,
     ctx.gpu_shuffle_num_actors = num_gpus
     ctx.gpu_shuffle_rmm_pool_size = rmm_pool_size
     ctx.gpu_shuffle_spill_memory_limit = spill_memory_limit
-    shutil.rmtree(out_dir, ignore_errors=True)
+    _reset_out_dir(out_dir, on_cluster)
 
     # Materialize the first-half output into Ray's object store BEFORE the clock
     # (un-timed), so the timed shuffle starts from in-memory blocks, not the read.
@@ -225,7 +248,9 @@ def _time_isolated(in_dir: str, out_dir: str, n_in: int, *, num_partitions: int,
     t_write = time.time() - t2
 
     dt = t_shuffle + t_build + t_write
-    n_out = ray.data.read_parquet(out_dir).count()
+    # `built` is already materialized in the object store, so its row count is
+    # exact cluster-wide (no per-node NVMe re-read needed).
+    n_out = built.count()
     return {"in_rows": n_in, "out_seqs": n_out,
             "shuffle_s": round(t_shuffle, 3), "build_s": round(t_build, 3),
             "write_s": round(t_write, 3), "total_s": round(dt, 3),
@@ -239,7 +264,7 @@ def _time_isolated(in_dir: str, out_dir: str, n_in: int, *, num_partitions: int,
 def _time_fused(in_dir: str, out_dir: str, n_in: int, *, num_partitions: int,
                 num_gpus: int, rmm_pool_size, spill_memory_limit,
                 presort: bool = False, write_kwargs=None, out_dtype: str = "int64",
-                input_blocks=None) -> dict:
+                input_blocks=None, on_cluster=False) -> dict:
     import ray
     import ray.data
     from ray.data.context import DataContext, ShuffleStrategy
@@ -252,7 +277,7 @@ def _time_fused(in_dir: str, out_dir: str, n_in: int, *, num_partitions: int,
     ctx.gpu_shuffle_num_actors = num_gpus
     ctx.gpu_shuffle_rmm_pool_size = rmm_pool_size
     ctx.gpu_shuffle_spill_memory_limit = spill_memory_limit
-    shutil.rmtree(out_dir, ignore_errors=True)
+    _reset_out_dir(out_dir, on_cluster)
 
     # Materialize the first-half output into Ray's object store BEFORE the clock
     # (un-timed); the timed region is shuffle -> build_sequences -> GPU write only.
@@ -370,6 +395,18 @@ def main() -> None:
     p.add_argument("--ray-address", default=None)
     p.add_argument("--results-subdir", default=None)
     p.add_argument("--instance-type", default=None)
+    # --- cloud / multi-node cluster options (mirror benchmark_read_tokenize) ---
+    p.add_argument("--data-uri", default=None,
+                   help="S3 prefix holding the tokenized input tree {split}/*.parquet "
+                        "(e.g. s3://bucket/tokenized_v3). With --read-source cache it is "
+                        "synced to --cache-dir on every node once (un-timed).")
+    p.add_argument("--cache-dir", default=None,
+                   help="local NVMe dir; with --data-uri, sync S3->NVMe on every node "
+                        "and read the tokenized input (and write the sequences) there.")
+    p.add_argument("--read-source", choices=["cache", "local"], default=None,
+                   help="where to read the tokenized input from. Default: cache if "
+                        "--cache-dir is given, else local disk. (S3-direct is out of "
+                        "scope for the back half -- the GPU shuffle needs local NVMe.)")
     args = p.parse_args()
 
     def _parse_mem(v):
@@ -392,12 +429,9 @@ def main() -> None:
         fused_write_kwargs["row_group_size_rows"] = args.row_group_size_rows
     fused_write_kwargs = fused_write_kwargs or None
 
-    in_base = _input_dir(args.dataset)
-    missing = [s for s in args.splits if not (in_base / s).exists()]
-    if missing:
-        raise SystemExit(
-            f"Missing tokenized input for {args.dataset} splits {missing} under {in_base}. "
-            f"Run: python benchmarks/gen_tokenized_input.py --dataset {args.dataset}")
+    read_source = args.read_source or ("cache" if args.cache_dir else "local")
+    if read_source == "cache" and not (args.data_uri and args.cache_dir):
+        raise SystemExit("--read-source cache requires --data-uri and --cache-dir")
 
     results_dir = _results_dir(args.dataset, args.results_subdir)
     engines = ["cpu", "isolated", "fused"] if args.engine == "all" else [args.engine]
@@ -435,6 +469,25 @@ def main() -> None:
     total_gpus = int(ray.cluster_resources().get("GPU", 0))
     num_gpus = total_gpus if on_cluster else args.num_gpus
 
+    # --- resolve the tokenized input: S3 -> per-node NVMe cache, or local disk ---
+    cache_meta = None
+    if read_source == "cache":
+        from src.cloud_utils import cache_prefix_to_all_nodes
+        print(f"\n=== S3 -> NVMe cache: {args.data_uri} -> {args.cache_dir} (all nodes) ===")
+        cache_meta = cache_prefix_to_all_nodes(args.data_uri, args.cache_dir)
+        print(f"  cached on {cache_meta['num_nodes']} node(s) in {cache_meta['wall_seconds']}s "
+              f"(per-node: {[ (n['downloaded'], n['skipped']) for n in cache_meta['per_node'] ]} "
+              f"new/skipped)")
+        in_base = Path(args.cache_dir)
+    else:
+        in_base = _input_dir(args.dataset)
+    missing = [s for s in args.splits if not (in_base / s).exists()]
+    if missing:
+        raise SystemExit(
+            f"Missing tokenized input for {args.dataset} splits {missing} under {in_base}. "
+            f"Local: python benchmarks/gen_tokenized_input.py --dataset {args.dataset}; "
+            f"cloud: pass --data-uri/--cache-dir.")
+
     print("\n=== collecting cluster environment ===")
     from src.cloud_utils import collect_cluster_env
     environment = collect_cluster_env()
@@ -451,6 +504,8 @@ def main() -> None:
             "cpu_default_shuffle_strategy": str(default_shuffle_strategy),
             "input": str(in_base), "rmm_pool_size": args.rmm_pool_size,
             "spill_memory_limit": args.spill_memory_limit,
+            "read": {"read_source": read_source, "data_uri": args.data_uri,
+                     "cache_dir": args.cache_dir, "cache_stats": cache_meta},
             "instance_type": (environment["instance_types"][0]
                               if environment.get("instance_types") else args.instance_type),
             "environment": environment}
@@ -459,7 +514,8 @@ def main() -> None:
     try:
         if "cpu" in engines:
             reports["cpu"] = run_engine("cpu", in_base, args.splits, n_in_by_split, _time_cpu,
-                                        default_shuffle_strategy=default_shuffle_strategy)
+                                        default_shuffle_strategy=default_shuffle_strategy,
+                                        on_cluster=on_cluster)
         for npart in args.num_partitions:
             tag = "" if len(args.num_partitions) == 1 else f" [num_partitions={npart}]"
             if "isolated" in engines:
@@ -469,7 +525,7 @@ def main() -> None:
                                  build_fraction=args.build_fraction,
                                  build_concurrency=build_concurrency,
                                  rmm_pool_size=rmm_pool_size, spill_memory_limit=spill_memory_limit,
-                                 input_blocks=args.input_blocks)
+                                 input_blocks=args.input_blocks, on_cluster=on_cluster)
                 reports.setdefault("isolated", []).append({"num_partitions": npart, **rep})
             if "fused" in engines:
                 print(tag)
@@ -477,7 +533,8 @@ def main() -> None:
                                  num_partitions=npart, num_gpus=num_gpus,
                                  rmm_pool_size=rmm_pool_size, spill_memory_limit=spill_memory_limit,
                                  presort=args.fused_presort, write_kwargs=fused_write_kwargs,
-                                 out_dtype=args.out_dtype, input_blocks=args.input_blocks)
+                                 out_dtype=args.out_dtype, input_blocks=args.input_blocks,
+                                 on_cluster=on_cluster)
                 reports.setdefault("fused", []).append({"num_partitions": npart, **rep})
     finally:
         ray.shutdown()

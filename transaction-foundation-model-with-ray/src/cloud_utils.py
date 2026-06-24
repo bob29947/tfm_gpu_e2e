@@ -173,6 +173,122 @@ def cache_to_all_nodes(
 
 
 # --------------------------------------------------------------------------- #
+# S3 prefix (directory tree) -> local NVMe cache (one sync per node).
+# --------------------------------------------------------------------------- #
+def cache_prefix_to_all_nodes(data_uri: str, local_dir: str) -> Dict[str, Any]:
+    """Mirror **every object** under the S3 prefix ``data_uri`` to ``local_dir`` on
+    **every** node, preserving the prefix-relative subpaths.
+
+    The back-half tokenized input is a directory tree of many Parquet part files
+    (one subdir per split: ``train/``, ``val/``, ``test/``), so unlike
+    ``cache_to_all_nodes`` (a fixed list of named files) this lists the prefix and
+    mirrors the whole tree. Each node ends up with the *full* input on its local
+    NVMe (the read tasks can land on any node), exactly like the read+tokenize
+    cache. Idempotent: an object already present at the right size is skipped, so
+    re-runs on a warm cache are instant. Returns per-node timing for the metadata.
+    """
+    import ray
+
+    region = os.environ.get("AWS_DEFAULT_REGION", "us-west-2")
+
+    @ray.remote(num_cpus=4)
+    def _dl(uri: str, dest: str) -> Dict[str, Any]:
+        import boto3
+        from botocore.config import Config
+
+        bucket, _, prefix = uri[len("s3://"):].partition("/")
+        prefix = prefix.rstrip("/")
+        s3 = boto3.client("s3", region_name=region,
+                          config=Config(max_pool_connections=32,
+                                        retries={"max_attempts": 5, "mode": "standard"}))
+        paginator = s3.get_paginator("list_objects_v2")
+        downloaded = skipped = total_bytes = dl_bytes = 0
+        t0 = time.time()
+        for page in paginator.paginate(Bucket=bucket, Prefix=f"{prefix}/"):
+            for obj in page.get("Contents", []):
+                key = obj["Key"]
+                if key.endswith("/"):
+                    continue
+                rel = key[len(prefix) + 1:]
+                dst = os.path.join(dest, rel)
+                size = int(obj["Size"])
+                total_bytes += size
+                if os.path.exists(dst) and os.path.getsize(dst) == size:
+                    skipped += 1
+                    continue
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                s3.download_file(bucket, key, dst)
+                downloaded += 1
+                dl_bytes += os.path.getsize(dst)
+        dt = time.time() - t0
+        return {"host": socket.gethostname(), "dest": dest,
+                "downloaded": downloaded, "skipped": skipped,
+                "total_bytes": total_bytes, "seconds": round(dt, 2),
+                "MBps": round(dl_bytes / 2**20 / dt, 1) if dt > 0 and dl_bytes else None}
+
+    t0 = time.time()
+    per_node = _one_task_per_node(_dl, data_uri, local_dir)
+    wall = round(time.time() - t0, 2)
+    return {
+        "data_uri": data_uri,
+        "local_dir": local_dir,
+        "num_nodes": len(per_node),
+        "wall_seconds": wall,
+        "per_node": per_node,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Per-node output dir helpers (multi-node NVMe writes scatter part files).
+# --------------------------------------------------------------------------- #
+def reset_dir_all_nodes(path: str) -> None:
+    """``rmtree`` + ``makedirs`` of ``path`` on **every** node.
+
+    The fused GPU writer (and Ray's writers) emit part files onto the *local* NVMe
+    of whichever node runs each write, but the fused operator only creates the
+    output dir on the driver -- so a worker rank's ``cudf.to_parquet`` would hit a
+    missing dir. Creating the (clean) dir on all nodes both fixes that and clears
+    any stale part files from a prior config so a cluster-wide row count is exact.
+    """
+    import ray
+
+    @ray.remote(num_cpus=0)
+    def _reset(p: str) -> None:
+        import shutil
+
+        shutil.rmtree(p, ignore_errors=True)
+        os.makedirs(p, exist_ok=True)
+
+    _one_task_per_node(_reset, path)
+
+
+def count_rows_all_nodes(out_dir: str) -> int:
+    """Sum Parquet ``num_rows`` across every node's local copy of ``out_dir``.
+
+    ``write_parquet`` to a per-node NVMe path scatters part files across the
+    cluster, so a single-driver ``read_parquet(out_dir).count()`` would see only
+    the head's local files. This runs one task per node, reading just the Parquet
+    footers (metadata) of that node's local part files, and sums the totals.
+    """
+    import ray
+
+    @ray.remote(num_cpus=1)
+    def _count(d: str) -> int:
+        import glob
+        import pyarrow.parquet as pq
+
+        total = 0
+        for f in glob.glob(os.path.join(d, "**", "*.parquet"), recursive=True):
+            try:
+                total += pq.read_metadata(f).num_rows
+            except Exception:
+                pass
+        return total
+
+    return int(sum(_one_task_per_node(_count, out_dir)))
+
+
+# --------------------------------------------------------------------------- #
 # Cluster environment metadata.
 # --------------------------------------------------------------------------- #
 def collect_cluster_env() -> Dict[str, Any]:

@@ -35,6 +35,27 @@
 #     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_cpu.json \
 #     benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_cpu.json
 #
+# ===========================================================================
+# BACK HALF (groupby + build_sequences + write) CPU baseline -- NVMe only, NATURAL
+# ===========================================================================
+# Stage the tokenized parquet tree (s3://.../tokenized_v3 -> per-node /mnt/nvme,
+# un-timed) and run the CPU back half AS-IS: read_parquet(NVMe).materialize() ->
+# groupby(uc_key).map_groups(build_sequences) -> write_parquet to NVMe, on Ray's
+# default hash shuffle with NATURAL input blocks (no --input-blocks coalescing).
+# The CPU pipeline has no GPU JIT, so it is inherently cold. The clock excludes the
+# un-timed materialize (reported as materialize_s).
+#   ray exec cluster/ray-cpu-tfm.yaml \
+#     'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/benchmark_groupby_write.py \
+#        --engine cpu --ray-address auto --dataset v3 --splits train \
+#        --data-uri s3://bobbwang-tfm-gpu-e2e/tokenized_v3 \
+#        --cache-dir /mnt/nvme/tfm_tok --read-source cache --results-subdir cluster \
+#        --instance-type m5dn.4xlarge 2>&1 | tee /home/ray/cpu_groupby_write.log'
+#
+# Pull the back-half CPU JSON back locally:
+#   ray rsync-down cluster/ray-cpu-tfm.yaml \
+#     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/groupby_write_benchmark_cpu.json \
+#     benchmarks/benchmark_results/v3/cluster/groupby_write_benchmark_cpu.json
+#
 # Tear down:
 #   ray down cluster/ray-cpu-tfm.yaml -y
 

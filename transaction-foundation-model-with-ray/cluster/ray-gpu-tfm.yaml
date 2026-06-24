@@ -54,6 +54,33 @@
 #     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_hybrid.json \
 #     benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_hybrid.json
 #
+# ===========================================================================
+# BACK HALF (groupby + build_sequences + write) -- NVMe only, COLD partition tune
+# ===========================================================================
+# Same GPU cluster. The fused GPU groupby is Ray's GPUShuffleOperator (rapidsmpf +
+# UCXX, one full-GPU rank per L4); the input is the tokenized parquet tree staged
+# s3://.../tokenized_v3 -> per-node /mnt/nvme (un-timed), and the sequences are
+# GPU-written to NVMe. run_groupby_write_cold.py runs the GPU engines COLD -- a
+# FRESH process per num_partitions, each preceded by a cluster-wide CuPy/CUDA
+# cache wipe (clear_gpu_caches.py) -- and tunes partitions around the local DGX
+# optima (NVLink=4, cloud-like=16; real 4-node exchange wants more). fused =
+# VRAM-resident shuffle+build+write; isolated = GPU shuffle -> host -> GPU build ->
+# host -> CPU write. --input-blocks 4 (= nranks) coalesces the materialized input
+# to kill the GPU rank's insert idle. UCXX rides the real node network (no UCX_TLS
+# override); if cross-node transport mis-selects, prepend e.g. UCX_TLS=tcp,cuda_copy.
+#   ray exec cluster/ray-gpu-tfm.yaml \
+#     'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/run_groupby_write_cold.py \
+#        --engine both --num-partitions 4 8 16 32 --input-blocks 4 --ray-address auto \
+#        --dataset v3 --splits train \
+#        --data-uri s3://bobbwang-tfm-gpu-e2e/tokenized_v3 \
+#        --cache-dir /mnt/nvme/tfm_tok --read-source cache --results-subdir cluster \
+#        --instance-type g6.4xlarge 2>&1 | tee /home/ray/gpu_groupby_write.log'
+#
+# Pull the back-half GPU result JSONs back locally:
+#   for e in isolated fused; do ray rsync-down cluster/ray-gpu-tfm.yaml \
+#     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/groupby_write_benchmark_$e.json \
+#     benchmarks/benchmark_results/v3/cluster/groupby_write_benchmark_$e.json; done
+#
 # Tear down:
 #   ray down cluster/ray-gpu-tfm.yaml -y
 

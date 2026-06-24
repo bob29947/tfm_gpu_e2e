@@ -1,0 +1,294 @@
+{
+  "engine": "fused",
+  "dataset": "v3",
+  "timestamp": "2026-06-24T14:37:38",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/home/ray/ray_dev/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 4,
+  "num_gpus_shuffle": 4,
+  "splits": [
+    "train"
+  ],
+  "shuffle_net": "nvlink",
+  "ucx_tls": null,
+  "cpu_default_shuffle_strategy": "ShuffleStrategy.HASH_SHUFFLE",
+  "input": "/mnt/nvme/tfm_tok",
+  "rmm_pool_size": "auto",
+  "spill_memory_limit": "auto",
+  "read": {
+    "read_source": "cache",
+    "data_uri": "s3://bobbwang-tfm-gpu-e2e/tokenized_v3",
+    "cache_dir": "/mnt/nvme/tfm_tok",
+    "cache_stats": {
+      "data_uri": "s3://bobbwang-tfm-gpu-e2e/tokenized_v3",
+      "local_dir": "/mnt/nvme/tfm_tok",
+      "num_nodes": 4,
+      "wall_seconds": 1.2,
+      "per_node": [
+        {
+          "host": "ip-192-168-81-247",
+          "dest": "/mnt/nvme/tfm_tok",
+          "downloaded": 0,
+          "skipped": 142,
+          "total_bytes": 3346642297,
+          "seconds": 0.06,
+          "MBps": null
+        },
+        {
+          "host": "ip-192-168-49-224",
+          "dest": "/mnt/nvme/tfm_tok",
+          "downloaded": 0,
+          "skipped": 142,
+          "total_bytes": 3346642297,
+          "seconds": 0.06,
+          "MBps": null
+        },
+        {
+          "host": "ip-192-168-62-48",
+          "dest": "/mnt/nvme/tfm_tok",
+          "downloaded": 0,
+          "skipped": 142,
+          "total_bytes": 3346642297,
+          "seconds": 0.06,
+          "MBps": null
+        },
+        {
+          "host": "ip-192-168-34-110",
+          "dest": "/mnt/nvme/tfm_tok",
+          "downloaded": 0,
+          "skipped": 142,
+          "total_bytes": 3346642297,
+          "seconds": 0.07,
+          "MBps": null
+        }
+      ]
+    }
+  },
+  "instance_type": "g6.4xlarge",
+  "environment": {
+    "num_nodes": 4,
+    "instance_types": [
+      "g6.4xlarge"
+    ],
+    "gpu_model": "NVIDIA L4",
+    "gpu_mem_gib_per_device": 22.5,
+    "total_cpus": 64,
+    "total_gpus": 4,
+    "versions": {
+      "ray": "3.0.0.dev0",
+      "cudf": "25.10.0",
+      "cupy": "14.1.1",
+      "kvikio": "25.10.0",
+      "pyarrow": "19.0.1",
+      "pandas": "2.3.3",
+      "numpy": "2.2.6",
+      "scikit-learn": "1.7.2",
+      "s3fs": "2026.6.0"
+    },
+    "per_node": [
+      {
+        "hostname": "ip-192-168-81-247",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.10.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.10.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-49-224",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.10.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.10.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-62-48",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.10.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.10.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-34-110",
+        "instance_type": "g6.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [
+            "NVIDIA L4"
+          ],
+          "count": 1,
+          "mem_total_bytes": 24152899584,
+          "mem_total_gib": 22.5
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.10.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.10.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      }
+    ]
+  },
+  "num_partitions": 8,
+  "results": [
+    {
+      "in_rows": 191957576,
+      "out_seqs": 614874,
+      "total_s": 17.747,
+      "rows_per_s": 10816496,
+      "num_partitions": 8,
+      "presort": false,
+      "write_kwargs": null,
+      "out_dtype": "int64",
+      "input_blocks": 4,
+      "materialize_s": 6.109,
+      "timed": "groupby+build+write (read excluded)",
+      "split": "train"
+    }
+  ],
+  "total_in_rows": 191957576,
+  "total_s": 17.747,
+  "rows_per_s": 10816339,
+  "sweep": [
+    {
+      "num_partitions": 4,
+      "engine": "fused",
+      "results": [
+        {
+          "split": "train",
+          "error": "RayTaskError(MemoryError): \u001b[36mray::GPUShuffleActor.finish_and_extract()\u001b[39m (pid=29864, ip=192.168.81.247, actor_id=96b2516335176c785f1a518c26000000, repr=<ray.data._internal.gpu_shuffle.hash_shuffle.GPUShuffleActor object at 0x7a43c0a7b490>)\n    fut.result()\n  File \"/home/ray/anaconda3/lib/python3.10/concurrent/futures/_base.py\", line 458, in result\n    return self.__get_result()\n  File \"/home"
+        }
+      ],
+      "total_in_rows": 0,
+      "total_s": 0,
+      "rows_per_s": null
+    },
+    {
+      "num_partitions": 8,
+      "engine": "fused",
+      "results": [
+        {
+          "in_rows": 191957576,
+          "out_seqs": 614874,
+          "total_s": 17.747,
+          "rows_per_s": 10816496,
+          "num_partitions": 8,
+          "presort": false,
+          "write_kwargs": null,
+          "out_dtype": "int64",
+          "input_blocks": 4,
+          "materialize_s": 6.109,
+          "timed": "groupby+build+write (read excluded)",
+          "split": "train"
+        }
+      ],
+      "total_in_rows": 191957576,
+      "total_s": 17.747,
+      "rows_per_s": 10816339
+    },
+    {
+      "num_partitions": 16,
+      "engine": "fused",
+      "results": [
+        {
+          "in_rows": 191957576,
+          "out_seqs": 614874,
+          "total_s": 19.544,
+          "rows_per_s": 9821712,
+          "num_partitions": 16,
+          "presort": false,
+          "write_kwargs": null,
+          "out_dtype": "int64",
+          "input_blocks": 4,
+          "materialize_s": 6.231,
+          "timed": "groupby+build+write (read excluded)",
+          "split": "train"
+        }
+      ],
+      "total_in_rows": 191957576,
+      "total_s": 19.544,
+      "rows_per_s": 9821816
+    },
+    {
+      "num_partitions": 32,
+      "engine": "fused",
+      "results": [
+        {
+          "in_rows": 191957576,
+          "out_seqs": 614874,
+          "total_s": 19.075,
+          "rows_per_s": 10063216,
+          "num_partitions": 32,
+          "presort": false,
+          "write_kwargs": null,
+          "out_dtype": "int64",
+          "input_blocks": 4,
+          "materialize_s": 6.42,
+          "timed": "groupby+build+write (read excluded)",
+          "split": "train"
+        }
+      ],
+      "total_in_rows": 191957576,
+      "total_s": 19.075,
+      "rows_per_s": 10063307
+    }
+  ],
+  "cold": true,
+  "cold_method": "clear_gpu_caches.py + fresh process per num_partitions"
+}

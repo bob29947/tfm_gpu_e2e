@@ -31,6 +31,14 @@ On **4x Tesla V100-32GB + 64 CPUs**, **v3 train (191.96M rows)**, back-half-only
 | Isolated GPU (shuffle / build / write staged) | 7.49M | 1.17x | 6.13M | 1.00x |
 | **Fused GPU (shuffle+build+write in VRAM, tuned)** | **13.69M** | **2.14x** | **10.62M** | **1.74x** |
 
+We then reproduced this on **AWS** -- two real 4-node clusters (4x `m5dn.4xlarge` =
+64 vCPU for CPU; 4x `g6.4xlarge` = 4x NVIDIA L4-24GB for GPU), NVMe-only and
+**all-cold** (CuPy/CUDA caches wiped before each single-shot run, matching the
+read+tokenize cloud run). The fused back half hit **10.82M rows/s (2.09x the cold
+CPU baseline)** at `num_partitions=8`, closely matching the local cloud-like proxy
+(10.62M) -- so the disk->VRAM fusion win holds on real multi-node hardware. See
+Section 11.
+
 Four findings:
 1. **Fusion still wins, by more.** With the read excluded, the host round trips of
    the *isolated* path (GPU shuffle -> host Arrow -> GPU build -> host -> CPU write)
@@ -293,8 +301,10 @@ host round trips wipe out the GPU advantage entirely (1.00x) while fused holds 1
 - **Input coalescing shifts cost to the un-timed materialize** (`repartition`); in
   NB02 the tokenizer would emit few large blocks directly, so this is a property of
   the standalone benchmark, not the fused pipeline.
-- **cloud-like is a proxy**, not a real 4-node g6 run; the live AWS run is a follow-up
-  (the cluster YAML installs rapidsmpf/ucxx 25.10).
+- **cloud-like was a proxy; the live AWS run is now done (Section 11)** and validated
+  it: real 4x `g6.4xlarge` (L4) fused hit 10.82M rows/s vs the proxy's 10.62M. The
+  one real-hardware difference is the partition optimum (the 24 GB L4 OOMs at
+  `num_partitions=4`, so the sweet spot is 8, not the proxy's 16 -- see Section 11).
 - **int32 output** is left off to preserve the int64 NB03 contract; flip
   `--out-dtype int32` if downstream is happy with int32 ids.
 - Run-to-run variance on the shared box is ~5-10%.
@@ -330,7 +340,135 @@ Results: `benchmarks/benchmark_results/v3/local_{nvlink,cloudlike}/groupby_write
 (each fused/isolated JSON embeds the partition `sweep`; every record carries
 `"timed": "groupby+build+write (read excluded)"` and `materialize_s`).
 
-## 11. Commits
+## 11. AWS cloud run (4x L4 `g6.4xlarge`, real 4-node, NVMe only, all cold)
+
+We ran the back half on AWS the same way as the read+tokenize cloud run
+(`writeups/gpu_read_tokenize_vram.md` Section 9): two real 4-node clusters in
+`us-west-2` on the worktree Ray `3.0.0.dev0` + RAPIDS 25.10 (cudf / rapidsmpf /
+ucxx).
+
+| Cluster | Instances | Total | Mirrors local |
+|---|---|---|---|
+| CPU | 4x `m5dn.4xlarge` | 64 vCPU | the 64-CPU baseline |
+| GPU | 4x `g6.4xlarge` | 4x NVIDIA L4-24GB + 64 vCPU | the 4-GPU / 64-CPU cap |
+
+Setup, matching the read+tokenize cloud path:
+- **Input staged S3 -> per-node NVMe (un-timed).** The tokenized parquet tree
+  (`s3://bobbwang-tfm-gpu-e2e/tokenized_v3/{train,val,test}/`, 142 part files) is
+  recursively synced to each node's instance-store NVMe (`/mnt/nvme/tfm_tok`,
+  `src.cloud_utils.cache_prefix_to_all_nodes`) before the clock -- ~36 s cold,
+  ~1 s warm, every node gets the full tree so any read task can land anywhere.
+  Sequences are GPU/CPU-written to **NVMe only** (no S3 read or write-back).
+- **All runs cold.** `benchmarks/clear_gpu_caches.py` wipes the CuPy/CUDA JIT caches
+  cluster-wide before each single-shot config, so each GPU number includes its own
+  one-time kernel compile (the CPU pipeline has no GPU JIT -> inherently cold).
+  `benchmarks/run_groupby_write_cold.py` runs each `num_partitions` as a **fresh
+  process** (a cold CUDA context per config) and assembles the per-engine JSON with
+  the embedded sweep.
+- **Tuned around the local DGX optima:** `--input-blocks 4` (= nranks, kills the
+  insert idle) on the GPU engines; CPU natural (no coalescing); partitions swept
+  `4 8 16 32` (centered on NVLink=4 / cloud-like=16). UCXX rides the real node
+  network (no `UCX_TLS` override).
+
+### 11.1 Results (v3 train, 191.96M rows; read-excluded clock; NVMe; cold)
+
+| Engine | rows/s (AWS, cold) | best `num_partitions` | vs CPU |
+|---|---|---|---|
+| CPU baseline (natural) | 5.18M | -- | 1.00x |
+| Isolated (shuffle -> host -> build -> host -> CPU write) | 6.69M | 32 | 1.29x |
+| **Fused (shuffle+build+write in VRAM)** | **10.82M** | **8** | **2.09x** |
+
+Every engine emits **614,874 sequences** -- identical to the local back half -- and
+the count is taken cluster-wide (per-node Parquet footers for CPU, the fused
+manifest for fused), confirming correctness across scattered per-node NVMe output.
+
+Cold partition sweeps (rows/s):
+- isolated: `4` 3.73M, `8` 6.12M, `16` 6.68M, `32` **6.69M**
+- fused: `4` **OOM**, `8` **10.82M**, `16` 9.82M, `32` 10.06M
+
+### 11.2 Local vs AWS
+
+| | local NVLink (V100-32GB) | local cloud-like (V100) | AWS 4-node (L4-24GB) |
+|---|---|---|---|
+| CPU baseline | 6.40M | 6.11M | 5.18M |
+| isolated best | 7.49M | 6.13M | 6.69M |
+| fused best | 13.69M (p4) | 10.62M (p16) | 10.82M (p8) |
+| fused vs CPU | 2.14x | 1.74x | **2.09x** |
+
+### 11.3 What the cloud numbers say
+
+- **Fused on real 4-node L4 = 10.82M rows/s, 2.09x the cold CPU** -- and it matches
+  the local cloud-like proxy (10.62M) almost exactly, so the single-box
+  `UCX_TLS=^cuda_ipc` proxy was a faithful stand-in for the real node network. The
+  in-VRAM fusion advantage over the host-round-tripping isolated path is
+  10.82 / 6.69 = **1.62x** on cloud.
+- **The partition optimum is hardware-specific.** NVLink V100 (32 GB) prefers 4; the
+  cloud-like proxy preferred 16; the real L4 (24 GB) prefers **8**. The L4 simply
+  **OOMs at 4** (48M rows/partition -> the rapidsmpf concat/build needs ~6.7 GiB
+  beyond the RMM pool), so 8 is the smallest feasible and, with less per-partition
+  overhead than 16/32, the fastest. Guidance: on smaller-VRAM GPUs raise
+  `num_partitions` until it fits, then take the smallest feasible count.
+- **Isolated only reaches 1.29x.** Its GPU shuffle is ~17.2 s (network-bound
+  exchange, flat across partitions); then a host round trip to the build actor pool
+  and another to the CPU writer. More partitions help the build/write (p32 best) but
+  the two device<->host hops cap it -- fused does all three in VRAM in one ~17.7 s
+  streaming execution.
+- **Cold needs a VRAM settle.** A naive back-to-back cold sweep made fused OOM at p8
+  because the prior config's GPU rank had not released VRAM when the next sized its
+  RMM pool; a ~25 s inter-config settle (`--settle-seconds`) fixes it. (Warm, p8 had
+  already validated at 10.29M; clean-cold p8 is 10.82M.)
+
+### 11.4 Cloud gotchas (additional to read+tokenize Section 9.4)
+
+- **Head/worker `ray.data` skew.** The worktree (with the fused `GPUShuffleOperator`)
+  is dev-symlinked over the wheel on all nodes, but the autoscaler delivered a
+  **stale** `/home/ray/ray_dev` to the workers -- the `GPUShuffleActor` failed to
+  unpickle (`Can't get attribute '_profile_enabled'` from the worker's older
+  `hash_shuffle.py`). Fix after `ray up`:
+  `ray rsync-up cluster/ray-gpu-tfm.yaml <worktree>/python/ray/data/ /home/ray/ray_dev/data/ --all-nodes`,
+  then verify with a per-node probe that `hash_shuffle._profile_enabled` and
+  `api.gpu_groupby_map_write` exist everywhere.
+- **Multi-node NVMe output.** `write_parquet`/`cudf.to_parquet` scatter part files
+  onto each node's local NVMe, and the fused operator only makes the output dir on
+  the driver. The benchmark therefore resets the output dir on every node
+  (`reset_dir_all_nodes`) and counts rows cluster-wide (`count_rows_all_nodes` /
+  fused manifest) instead of a single-driver `read_parquet(out).count()`.
+- **L4 24 GB OOM floor:** `num_partitions >= 8` for v3 train on `g6.4xlarge`.
+
+### 11.5 Reproduction
+
+The cluster YAML headers carry the exact commands. In brief (launcher venv = Ray
+`3.0.0.dev0`, must match the cluster):
+
+```bash
+# CPU cluster (natural): 5.18M rows/s
+ray up cluster/ray-cpu-tfm.yaml -y --no-config-cache
+ray exec cluster/ray-cpu-tfm.yaml \
+  'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/benchmark_groupby_write.py \
+     --engine cpu --ray-address auto --dataset v3 --splits train \
+     --data-uri s3://bobbwang-tfm-gpu-e2e/tokenized_v3 --cache-dir /mnt/nvme/tfm_tok \
+     --read-source cache --results-subdir cluster --instance-type m5dn.4xlarge'
+ray down cluster/ray-cpu-tfm.yaml -y
+
+# GPU cluster (cold partition sweep: isolated + fused)
+ray up cluster/ray-gpu-tfm.yaml -y --no-config-cache
+ray rsync-up cluster/ray-gpu-tfm.yaml \
+  ../ray-worktree/python/ray/data/ /home/ray/ray_dev/data/ --all-nodes   # head/worker parity
+ray exec cluster/ray-gpu-tfm.yaml \
+  'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/run_groupby_write_cold.py \
+     --engine both --num-partitions 4 8 16 32 --input-blocks 4 --settle-seconds 25 \
+     --ray-address auto --dataset v3 --splits train \
+     --data-uri s3://bobbwang-tfm-gpu-e2e/tokenized_v3 --cache-dir /mnt/nvme/tfm_tok \
+     --read-source cache --results-subdir cluster --instance-type g6.4xlarge'
+ray down cluster/ray-gpu-tfm.yaml -y
+```
+
+Results: `benchmark_results/v3/cluster/groupby_write_benchmark_{cpu,isolated,fused}.json`
+(each GPU JSON is `"cold": true` with the embedded partition `sweep`; CPU is natural,
+no sweep). Self-describing: instance type, GPU model + VRAM, library versions,
+per-node cache stats, `materialize_s`, and `"timed": "groupby+build+write (read excluded)"`.
+
+## 12. Commits
 
 - Ray Data (`ray-worktree`, branch `data-gpu-fused-shuffle-write`): fused GPU
   groupby -- `GPUShuffleOperator` transform/write extension + **overlapped writer**,
@@ -342,3 +480,10 @@ Results: `benchmarks/benchmark_results/v3/local_{nvlink,cloudlike}/groupby_write
   `benchmarks/benchmark_groupby_write.py` (**read-excluded timing**, `--input-blocks`,
   `--write-compression`, `--out-dtype`, `--fused-presort`), RAPIDS 25.10 bump, v3
   result JSONs (`local_nvlink`, `local_cloudlike`).
+- Cloud run (Section 11): `benchmark_groupby_write.py` cloud flags
+  (`--data-uri`/`--cache-dir`/`--read-source cache`, NVMe output, cluster-wide row
+  count); `src/cloud_utils.py` (`cache_prefix_to_all_nodes` recursive S3->NVMe sync,
+  `reset_dir_all_nodes`, `count_rows_all_nodes`); `benchmarks/run_groupby_write_cold.py`
+  (cold per-config partition sweep driver + inter-config VRAM settle); back-half
+  reproduction blocks in `cluster/ray-{cpu,gpu}-tfm.yaml`; cloud result JSONs in
+  `benchmark_results/v3/cluster/groupby_write_benchmark_{cpu,isolated,fused}.json`.
