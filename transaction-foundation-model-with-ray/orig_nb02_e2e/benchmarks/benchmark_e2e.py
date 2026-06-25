@@ -23,6 +23,13 @@ its defaults, Ray-default shuffle -- is kept verbatim. The per-op
 ``runtime_env=GPU_RUNTIME_ENV`` is dropped because the GPU deps are baked into the
 cluster image (not pip-installed per op).
 
+Optional tuning flags (all default OFF, so the above stays verbatim): the GPU
+tokenize step can be re-shaped with ``--tokenize-gpu-fraction`` / ``--tokenize-
+concurrency`` (e.g. ``0.5`` -> 2 actors/GPU = 8 on 4x L4, the tuned hybrid optimum)
+and the read can be projected to the 13 tokenizer columns with ``--project-columns``
+(apples-to-apples with the cpu/isolated/fused e2e rows). The back half stays the
+natural Ray-default CPU groupby/build/write regardless.
+
 TIMING MODEL (one clock, natural)
 ---------------------------------
 A single wall-clock from the raw NVMe read to the sequences NVMe write;
@@ -67,6 +74,14 @@ DATASETS = {"v1": "temporal_split", "v3": "temporal_split_v3"}
 SPLITS = ("train", "val", "test")
 SCOPES = {"combined": list(SPLITS), "train": ["train"]}
 
+# Columns the orig tokenizer's preprocess() consumes (+ derives the rest); used only
+# when --project-columns is passed, to match the cpu/isolated/fused e2e read (drops
+# unused Merchant City / Errors?). Same 13 columns as benchmark_read_tokenize.py.
+TOKENIZER_COLUMNS = [
+    "User", "Card", "Year", "Month", "Day", "Time", "Amount", "Use Chip",
+    "Merchant Name", "Merchant State", "Zip", "MCC", "Is Fraud?",
+]
+
 
 def _raw_split_dir(dataset: str) -> Path:
     override = os.environ.get("TFM_SPLIT_DIR")
@@ -105,7 +120,8 @@ def _count_out_rows(out_dir: str, on_cluster: bool) -> int:
 # --------------------------------------------------------------------------- #
 # The ORIGINAL NB02 pipeline, timed as one NVMe->NVMe wall clock.
 # --------------------------------------------------------------------------- #
-def _time_orig(paths, out_dir, n_in, *, num_gpus, tok_batch, limit_rows=None,
+def _time_orig(paths, out_dir, n_in, *, num_gpus, tok_batch, tok_conc=None,
+               tok_frac=1.0, project_columns=False, limit_rows=None,
                on_cluster=False):
     import ray.data
     from ray.data import ActorPoolStrategy
@@ -114,10 +130,16 @@ def _time_orig(paths, out_dir, n_in, *, num_gpus, tok_batch, limit_rows=None,
 
     _reset_out_dir(out_dir, on_cluster)
 
+    # Tokenizer actor pool: default (tok_frac=1.0, tok_conc=None) = one full-GPU
+    # actor per GPU (verbatim NB02); tuned runs pass a fractional GPU + explicit pool
+    # size (e.g. tok_frac=0.5 -> 2 actors/GPU = 8 on 4x L4). Read projection is opt-in.
+    conc = tok_conc or max(1, int(round(num_gpus / tok_frac)))
+    columns = TOKENIZER_COLUMNS if project_columns else None
+
     # One streamed execution (NB02 cell 16, verbatim except the actor-pool size):
     # read -> GPU tokenize -> groupby(uc_key) -> build_sequences -> write.
     t0 = time.time()
-    ds = ray.data.read_parquet(paths)
+    ds = ray.data.read_parquet(paths, columns=columns)
     if limit_rows:
         ds = ds.limit(limit_rows)
     (
@@ -125,8 +147,8 @@ def _time_orig(paths, out_dir, n_in, *, num_gpus, tok_batch, limit_rows=None,
             GPUTokenizer,
             fn_constructor_kwargs={"merchant_hash_size": C.MERCHANT_HASH_SIZE},
             batch_size=tok_batch,
-            compute=ActorPoolStrategy(size=num_gpus),
-            num_gpus=1,
+            compute=ActorPoolStrategy(size=conc),
+            num_gpus=tok_frac,
             batch_format="cudf",
         )
         .groupby("uc_key")
@@ -138,7 +160,8 @@ def _time_orig(paths, out_dir, n_in, *, num_gpus, tok_batch, limit_rows=None,
     return {"in_rows": n_in, "out_seqs": n_out, "e2e_s": round(e2e, 3),
             "rows_per_s": round(n_in / e2e) if e2e > 0 else None,
             "num_gpus": num_gpus, "tokenize_batch_size": tok_batch,
-            "limit_rows": limit_rows,
+            "tokenize_concurrency": conc, "tokenize_gpu_fraction": tok_frac,
+            "project_columns": project_columns, "limit_rows": limit_rows,
             "timed": "read+tokenize+groupby+build+write (one streamed execution)"}
 
 
@@ -167,6 +190,15 @@ def main() -> None:
                    help="GPUs to use = #tokenizer actors (one full GPU each).")
     p.add_argument("--tokenize-batch-size", type=int, default=16384,
                    help="GPUTokenizer map_batches batch_size (NB02 default 16384).")
+    p.add_argument("--tokenize-gpu-fraction", type=float, default=1.0,
+                   help="GPU fraction per tokenizer actor (NB02 default 1.0 = full GPU; "
+                        "tuned hybrid optimum 0.5 -> 2 actors/GPU).")
+    p.add_argument("--tokenize-concurrency", type=int, default=None,
+                   help="tokenizer actor-pool size (default num_gpus/tokenize_gpu_fraction; "
+                        "verbatim NB02 = num_gpus full-GPU actors).")
+    p.add_argument("--project-columns", action="store_true",
+                   help="project the read to the 13 tokenizer columns (apples-to-apples with "
+                        "the cpu/isolated/fused e2e rows); default off = verbatim NB02 (all cols).")
     p.add_argument("--limit-rows", type=int, default=None,
                    help="cap input rows (quick local correctness slice).")
     # cloud / IO (mirrors the modified project's half-benchmarks)
@@ -259,6 +291,9 @@ def main() -> None:
 
     meta = {"num_cpus": total_cpus, "num_gpus": total_gpus, "num_gpus_used": num_gpus,
             "scopes": scopes, "tokenize_batch_size": args.tokenize_batch_size,
+            "tokenize_gpu_fraction": args.tokenize_gpu_fraction,
+            "tokenize_concurrency": args.tokenize_concurrency,
+            "project_columns": args.project_columns,
             "limit_rows": args.limit_rows, "out_base": str(out_base),
             "read": {"source": read_label, "read_source": read_source,
                      "data_uri": args.data_uri, "cache_dir": args.cache_dir,
@@ -277,6 +312,9 @@ def main() -> None:
             try:
                 rec = _time_orig(paths, out_dir, n_in, num_gpus=num_gpus,
                                  tok_batch=args.tokenize_batch_size,
+                                 tok_conc=args.tokenize_concurrency,
+                                 tok_frac=args.tokenize_gpu_fraction,
+                                 project_columns=args.project_columns,
                                  limit_rows=args.limit_rows, on_cluster=on_cluster)
             except Exception as e:
                 rec = {"in_rows": n_in, "out_seqs": None, "e2e_s": None,
