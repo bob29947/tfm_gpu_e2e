@@ -1,0 +1,319 @@
+# GPU Ray cluster on AWS for the ORIGINAL TFM end-to-end sequence-prep benchmark
+# (tfm_orig). Pure-GPU cluster: 4x g6.4xlarge, each 1x NVIDIA L4 (24 GB) + 16 vCPU
+# => 4 GPU + 64 vCPU. This is the SAME hardware the modified project's GPU runs use
+# (cluster/ray-gpu-tfm.yaml there), so the original NB02 pipeline's end-to-end
+# rows/s is directly comparable to the modified fused/isolated numbers.
+#
+# WHAT RUNS HERE: the original NB02 pipeline (02_seq_preproc_tokenization_ray.ipynb
+# cell 16), unchanged except the tokenizer actor-pool scales to one actor per GPU:
+#   read_parquet -> map_batches(GPUTokenizer, cudf) -> groupby(uc_key)
+#   .map_groups(build_sequences) -> write_parquet
+# i.e. cuDF GPU tokenize + Ray's DEFAULT (CPU) hash-shuffle groupby/build/write.
+# The original pipeline uses ONLY stock Ray Data APIs -- NO read_parquet_gpu, NO
+# rapidsmpf GPU shuffle -- so this cluster installs neither.
+#
+# SOFTWARE: we install the SAME proven Ray 3.0.0.dev0 wheel + RAPIDS 25.10 stack the
+# modified project's GPU cluster uses (so local .venv validation and this cloud run
+# are the exact same Ray/cuDF), but TRIMMED to what the original pipeline needs:
+#   - Ray 3.0.0.dev0 from the file-mounted wheel, then the worktree's ray/data is
+#     dev-symlinked over it (setup-dev.py --allow data) so ray.data.read_parquet_gpu
+#     is native. The original e2e pipeline never calls it (stock Ray Data APIs only);
+#     the read+tokenize FUSED engine (benchmark_read_tokenize.py --engine gpu) does.
+#     The symlink is purely additive (worktree ray/data = the wheel commit + the
+#     pure-Python read_parquet_gpu patch), so the e2e numbers are unchanged.
+#   - RAPIDS 25.10 read+tokenize stack only: cudf-cu12 + cupy-cuda12x[ctk] +
+#     kvikio-cu12 (NO rapidsmpf-cu12 / ucxx-cu12 -- the original back half is CPU,
+#     and read+tokenize needs no GPU shuffle).
+#
+# READ PATH: S3 -> local NVMe cache -> read. Reading from S3 is "never direct", so
+# we first sync the v3 parquet from S3 to each node's instance-store NVMe
+# (/mnt/nvme, --cache-dir), then read_parquet from local NVMe. The cuDF tokenizer
+# moves each Arrow block to the GPU via batch_format="cudf". Code is mounted to
+# /home/ray/tfm; dataset from S3 (--data-uri). Run all `ray` commands from repo root.
+#
+# Launch:
+#   ray up cluster/ray-gpu-orig.yaml -y
+#
+# Verify Ray + GPUs (expect 4 GPU, 64 CPU):
+#   ray exec cluster/ray-gpu-orig.yaml 'python -c "import ray; ray.init(address=\"auto\"); print(ray.cluster_resources())"'
+#   ray exec cluster/ray-gpu-orig.yaml 'nvidia-smi --query-gpu=index,name,memory.total --format=csv'
+#
+# END-TO-END run (NVMe -> NVMe, BOTH scopes: combined=train+val+test, and train):
+#   ray exec cluster/ray-gpu-orig.yaml \
+#     'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/benchmark_e2e.py \
+#        --scope both --ray-address auto --dataset v3 \
+#        --data-uri s3://bobbwang-tfm-gpu-e2e/temporal_split_v3 \
+#        --cache-dir /mnt/nvme/tfm_data --read-source cache \
+#        --out-dir /mnt/nvme/tfm_e2e_orig_out \
+#        --results-subdir cluster --instance-type g6.4xlarge 2>&1 | tee /home/ray/e2e_orig.log'
+#
+# Pull the result JSON back locally:
+#   ray rsync-down cluster/ray-gpu-orig.yaml \
+#     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/e2e_benchmark_orig.json \
+#     benchmarks/benchmark_results/v3/cluster/e2e_benchmark_orig.json
+#
+# ===========================================================================
+# READ + TOKENIZE (orig GPU tokenizer) -- NVMe -> VRAM, COLD hybrid + fused
+# ===========================================================================
+# Same cluster. run_read_tokenize_cold.py runs the GPU engines COLD -- a FRESH
+# process per (block, gpu_fraction), each preceded by a cluster-wide CuPy/CUDA cache
+# wipe (clear_gpu_caches.py) -- so hybrid vs fused are order-independent and directly
+# comparable to the modified project's read+tokenize cloud numbers. Pass the
+# locally-tuned optimum first, then smaller blocks as 24 GB L4 OOM fallbacks. The raw
+# v3 parquet is staged S3 -> per-node /mnt/nvme (un-timed); the timed clock is
+# read -> tokenize -> materialize. The fused engine needs ray.data.read_parquet_gpu
+# (the ray/data dev-symlink in setup_commands provides it on every node).
+#   ray exec cluster/ray-gpu-orig.yaml \
+#     'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/run_read_tokenize_cold.py \
+#        --engine both --ray-address auto --dataset v3 \
+#        --data-uri s3://bobbwang-tfm-gpu-e2e/temporal_split_v3 \
+#        --cache-dir /mnt/nvme/tfm_data --read-source cache \
+#        --block-sizes 8388608 4194304 2097152 --gpu-fractions 0.25 \
+#        --results-subdir cluster --instance-type g6.4xlarge 2>&1 | tee /home/ray/read_tokenize_orig.log'
+#
+# Pull the read+tokenize result JSONs back locally:
+#   for e in gpu hybrid; do ray rsync-down cluster/ray-gpu-orig.yaml \
+#     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_$e.json \
+#     orig_nb02_e2e/benchmarks/benchmark_results/v3/cluster/read_tokenize_benchmark_$e.json; done
+#
+# Tear down:
+#   ray down cluster/ray-gpu-orig.yaml -y
+
+# Distinct cluster name so this NEVER collides with the modified project's
+# ray-gpu-tfm-bobbwang cluster (separate EC2 instances, separate autoscaler state).
+cluster_name: ray-gpu-orig-bobbwang
+
+# 4 total GPU nodes = 1 head + 3 workers, ALL full workers (head runs tasks +
+# a GPU tokenize actor like the workers). For X total nodes set top-level
+# max_workers and the worker min/max_workers to X-1.
+max_workers: 3
+upscaling_speed: 1.0
+
+# GPU Docker image (stock Ray 2.55.1, py310, CUDA) + NVIDIA runtime; we install the
+# Ray 3.0.0.dev0 wheel over it in setup_commands. The g6 GPU AMI provides the host
+# NVIDIA drivers + nvidia-container-toolkit so the container sees the L4 via
+# `--gpus all`. /mnt/nvme is the host instance-store NVMe (mounted in
+# initialization_commands), bind-mounted in as the S3 read cache.
+docker:
+    image: "rayproject/ray:2.55.1-py310-gpu"
+    container_name: "ray_container"
+    pull_before_run: True
+    run_options:
+        - --gpus all
+        - --shm-size=24gb
+        - --ulimit nofile=65536:65536
+        # Bind the host instance-store NVMe (the DLAMI auto-mounts the ephemeral
+        # disk(s) as a striped LVM at /opt/dlami/nvme) in as /mnt/nvme -> the S3
+        # read cache + sequence output live on local NVMe inside the container.
+        - -v /opt/dlami/nvme:/mnt/nvme
+
+idle_timeout_minutes: 60
+
+provider:
+    type: aws
+    region: us-west-2
+    availability_zone: us-west-2a,us-west-2b
+    cache_stopped_nodes: False
+
+auth:
+    ssh_user: ubuntu
+
+available_node_types:
+    ray.head.default:
+        # FULL WORKER: empty `resources` lets the autoscaler inject the detected
+        # {"CPU":16,"GPU":1} so the head schedules read tasks and a GPU tokenize
+        # actor exactly like the 3 workers (1 head + 3 = 4 L4s).
+        resources: {}
+        node_config:
+            InstanceType: g6.4xlarge
+            # GPU AMI with NVIDIA drivers + Docker + nvidia-container-toolkit
+            # preinstalled ("Deep Learning Base OSS Nvidia Driver GPU AMI
+            # (Ubuntu 22.04)" in us-west-2). REQUIRED for g6 L4 nodes.
+            ImageId: ami-0784c1a0dc19c0265
+            IamInstanceProfile:
+                Arn: arn:aws:iam::503960270539:instance-profile/ray-autoscaler-v1
+            # Let the Docker container (one extra network hop) reach IMDSv2 for the
+            # instance-role S3 creds; the default hop limit of 1 blocks containers,
+            # which makes in-container s3fs/boto fall back to unsigned requests.
+            MetadataOptions:
+                HttpEndpoint: enabled
+                HttpPutResponseHopLimit: 2
+                HttpTokens: optional
+            # Reuse the persistent SG that already allows SSH (port 22) from the
+            # launcher's egress IP, so the head is reachable without re-authorizing
+            # ingress on a fresh autoscaler-created SG.
+            SecurityGroupIds:
+                - sg-0d659e94a2ffc5ded
+            # 700 GiB gp3 root: object-store spill + scratch + sequence outputs. The
+            # dataset read cache lives on the instance-store NVMe (/mnt/nvme).
+            BlockDeviceMappings:
+                - DeviceName: /dev/sda1
+                  Ebs:
+                      VolumeSize: 700
+                      VolumeType: gp3
+                      Iops: 16000
+                      Throughput: 1000
+            TagSpecifications:
+                - ResourceType: instance
+                  Tags:
+                      - { Key: Owner,   Value: bobbwang }
+                      - { Key: User,    Value: bobbwang }
+                      - { Key: Project, Value: ray-e2e }
+                      - { Key: Purpose, Value: tfm-orig-e2e-benchmark }
+                      - { Key: Cluster, Value: ray-gpu-orig-bobbwang }
+                - ResourceType: volume
+                  Tags:
+                      - { Key: Owner,   Value: bobbwang }
+                      - { Key: User,    Value: bobbwang }
+                      - { Key: Project, Value: ray-e2e }
+                      - { Key: Purpose, Value: tfm-orig-e2e-benchmark }
+                      - { Key: Cluster, Value: ray-gpu-orig-bobbwang }
+    ray.worker.default:
+        # Keep exactly 3 workers (4 total GPU nodes = 4 L4s). See top-level max_workers.
+        min_workers: 3
+        max_workers: 3
+        resources: {}
+        node_config:
+            InstanceType: g6.4xlarge
+            ImageId: ami-0784c1a0dc19c0265
+            IamInstanceProfile:
+                Arn: arn:aws:iam::503960270539:instance-profile/ray-autoscaler-v1
+            MetadataOptions:
+                HttpEndpoint: enabled
+                HttpPutResponseHopLimit: 2
+                HttpTokens: optional
+            SecurityGroupIds:
+                - sg-0d659e94a2ffc5ded
+            BlockDeviceMappings:
+                - DeviceName: /dev/sda1
+                  Ebs:
+                      VolumeSize: 700
+                      VolumeType: gp3
+                      Iops: 16000
+                      Throughput: 1000
+            TagSpecifications:
+                - ResourceType: instance
+                  Tags:
+                      - { Key: Owner,   Value: bobbwang }
+                      - { Key: User,    Value: bobbwang }
+                      - { Key: Project, Value: ray-e2e }
+                      - { Key: Purpose, Value: tfm-orig-e2e-benchmark }
+                      - { Key: Cluster, Value: ray-gpu-orig-bobbwang }
+                - ResourceType: volume
+                  Tags:
+                      - { Key: Owner,   Value: bobbwang }
+                      - { Key: User,    Value: bobbwang }
+                      - { Key: Project, Value: ray-e2e }
+                      - { Key: Purpose, Value: tfm-orig-e2e-benchmark }
+                      - { Key: Cluster, Value: ray-gpu-orig-bobbwang }
+
+head_node_type: ray.head.default
+
+# Mount this self-contained folder (orig_nb02_e2e -- the original NB02 pipeline,
+# copied verbatim from the tfm_orig repo) to /home/ray/tfm so `from src ...` imports
+# (the cuDF tokenizer src/tokenizer + src/cloud_utils) resolve on every node.
+# NOTE: the mount source is an ABSOLUTE path to this folder, so `ray up` works from
+# any CWD (it does NOT mount the surrounding transaction-foundation-model-with-ray repo).
+# Dataset + outputs go through S3 (--data-uri) and the NVMe cache. Also ship the
+# ABI-matched Ray 3.0.0.dev0 dev WHEEL (kept under its real PEP 427 name) so we
+# install it locally -- the rayproject image has no aws CLI, and the benchmark's
+# boto3-based S3 -> NVMe cache needs a realigned boto3/pyOpenSSL.
+# Also ship the Ray 3.0.0.dev0 worktree (python/ray, ~54MB) to /home/ray/ray_dev so
+# setup_commands can dev-symlink its native read_parquet_gpu over the wheel (the
+# read+tokenize FUSED engine uses ray.data.read_parquet_gpu; the e2e pipeline does not).
+file_mounts: {
+    "/home/ray/tfm": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/transaction-foundation-model-with-ray/orig_nb02_e2e",
+    "/home/ray/ray_dev": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/ray-worktree/python/ray",
+    "/home/ray/ray-3.0.0.dev0-cp310-cp310-manylinux2014_x86_64.whl": "/bobbwang/projects/vectorized_vs_naive_step3_dedup/wheels/ray-3.0.0.dev0-cp310-cp310-manylinux2014_x86_64.whl",
+}
+
+rsync_exclude:
+    - "**/.git"
+    - "**/.git/**"
+    - "**/__pycache__"
+    - "**/__pycache__/**"
+    - "**/*.pyc"
+    - "**/.venv"
+    - "**/.venv/**"
+    - "benchmarks/benchmark_results/**"
+    # Local validation scratch (synthetic data + outputs); never needed on the cluster.
+    - "_scratch"
+    - "_scratch/**"
+
+# Host setup (outside the container): ensure Docker + the NVIDIA container toolkit
+# (so `--gpus all` works), then mount the instance-store NVMe at /mnt/nvme (the S3
+# read cache + sequence output). The NVMe detection skips the root EBS disk and any
+# mounted device, formats the remaining instance-store NVMe, and mounts it.
+initialization_commands:
+    - |
+       if ! docker --version; then
+         curl -fsSL https://get.docker.com -o get-docker.sh
+         sudo sh get-docker.sh
+         sudo usermod -aG docker $USER
+         sudo systemctl restart docker -f
+       fi
+    - |
+       if ! docker info 2>/dev/null | grep -qi nvidia; then
+         distribution=$(. /etc/os-release; echo $ID$VERSION_ID)
+         curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | sudo gpg --dearmor -o /usr/share/keyrings/nvidia-container-toolkit-keyring.gpg || true
+         curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list | sed 's#deb https://#deb [signed-by=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg] https://#g' | sudo tee /etc/apt/sources.list.d/nvidia-container-toolkit.list || true
+         sudo apt-get update && sudo apt-get install -y nvidia-container-toolkit || true
+         sudo nvidia-ctk runtime configure --runtime=docker || true
+         sudo systemctl restart docker || true
+       fi
+    - |
+       set -e
+       # The DLAMI auto-mounts the instance-store NVMe (striped LVM) at
+       # /opt/dlami/nvme; prefer it. Otherwise (bare AMI) detect an unmounted
+       # instance-store disk -- skipping the root EBS disk and anything already
+       # mounted -- format it, and mount it there ourselves.
+       sudo mkdir -p /opt/dlami/nvme
+       if ! mountpoint -q /opt/dlami/nvme; then
+         ROOT_SRC=$(findmnt -no SOURCE / || true)
+         ROOT_DISK=$(lsblk -no PKNAME "$ROOT_SRC" 2>/dev/null | head -1 || true)
+         for DEV in $(lsblk -dpno NAME,TYPE | awk '$2=="disk"{print $1}'); do
+           BN=$(basename "$DEV")
+           [ "$BN" = "$ROOT_DISK" ] && continue
+           if lsblk -no MOUNTPOINT "$DEV" | grep -q . ; then continue; fi
+           sudo mkfs.ext4 -F -E nodiscard "$DEV" >/dev/null 2>&1 || true
+           sudo mount "$DEV" /opt/dlami/nvme && break
+         done
+       fi
+       sudo chmod 1777 /opt/dlami/nvme || true
+       df -h /opt/dlami/nvme || true
+
+# Ray 3.0.0.dev0 (the ABI-matched dev wheel) installed VERBATIM from the
+# file-mounted wheel -- NO source build -- then the file-mounted worktree's data/
+# (the wheel commit + the pure-Python read_parquet_gpu patch) is dev-symlinked over
+# the wheel's ray/data so ray.data.read_parquet_gpu is native (the read+tokenize
+# FUSED engine uses it; the e2e pipeline uses only stock Ray Data APIs and is
+# unaffected). setup-dev.py is scoped to `--allow data` (the worktree's only
+# functional change vs the wheel is in data/, and its rllib is a symlink that dangles
+# when only python/ray is mounted, which stock setup-dev would assert on).
+# `--force-reinstall ray[default]` upgrades cryptography, which breaks the image's
+# older pyOpenSSL/botocore; the `-U ... boto3 pyOpenSSL` realigns them so the
+# benchmark's boto3-based S3 -> NVMe cache works. Then the RAPIDS read+tokenize
+# stack (cudf-cu12 + kvikio-cu12 (GPUDirect/cuFile) + cupy-cuda12x[ctk]); NO
+# rapidsmpf/ucxx (the original back half is Ray's default CPU shuffle, and
+# read+tokenize needs no GPU shuffle).
+setup_commands:
+    - python -m pip install --force-reinstall "ray[default] @ file:///home/ray/ray-3.0.0.dev0-cp310-cp310-manylinux2014_x86_64.whl"
+    - python /home/ray/ray_dev/setup-dev.py -y --allow data
+    - python -m pip install -U numpy pandas "pyarrow>=17,<20" s3fs fsspec boto3 pyOpenSSL scipy psutil nvidia-ml-py scikit-learn
+    - python -m pip install -U --extra-index-url https://pypi.nvidia.com "cudf-cu12==25.10.*" "kvikio-cu12==25.10.*" "cupy-cuda12x[ctk]"
+
+head_setup_commands: []
+worker_setup_commands: []
+
+# Head is a FULL WORKER (no --num-cpus=0/--num-gpus=0): it advertises its 16 vCPU
+# + 1 L4 and runs tasks/actors like the workers. DEFAULT object store (no
+# --object-store-memory cap): Ray sizes it at ~30% RAM (~19 GiB on g6.4xlarge's
+# 64 GiB), which fits in the 24gb shm. The CPU groupby/build back half spills to
+# the 700 GiB gp3 root if needed.
+head_start_ray_commands:
+    - ray stop
+    - ray start --head --port=6379 --object-manager-port=8076 --autoscaling-config=~/ray_bootstrap_config.yaml --dashboard-host=0.0.0.0
+
+worker_start_ray_commands:
+    - ray stop
+    - ray start --address=$RAY_HEAD_IP:6379 --object-manager-port=8076

@@ -1,0 +1,204 @@
+{
+  "engine": "hybrid",
+  "impl": "orig_nb02",
+  "dataset": "v3",
+  "timestamp": "2026-06-25T18:56:29",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/ray-worktree/python/ray/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 4,
+  "splits": [
+    "train",
+    "val",
+    "test"
+  ],
+  "per_split": false,
+  "columns": [
+    "User",
+    "Card",
+    "Year",
+    "Month",
+    "Day",
+    "Time",
+    "Amount",
+    "Use Chip",
+    "Merchant Name",
+    "Merchant State",
+    "Zip",
+    "MCC",
+    "Is Fraud?"
+  ],
+  "ray_address": null,
+  "instance_type": null,
+  "read": {
+    "source": "local-disk:/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/transaction-foundation-model-with-ray/data/TabFormer/temporal_split_v3",
+    "read_source": "local",
+    "data_uri": null,
+    "cache_dir": null,
+    "cufile_policy": "KVIKIO",
+    "cache_stats": null
+  },
+  "environment": {
+    "num_nodes": 1,
+    "instance_types": [],
+    "gpu_model": "Tesla V100-SXM3-32GB-H",
+    "gpu_mem_gib_per_device": 32.0,
+    "total_cpus": 64,
+    "total_gpus": 4,
+    "versions": {
+      "ray": "3.0.0.dev0",
+      "cudf": "25.10.0",
+      "cupy": "14.1.1",
+      "kvikio": "25.10.0",
+      "pyarrow": "19.0.1",
+      "pandas": "2.2.3",
+      "numpy": "2.2.6",
+      "scikit-learn": "1.7.2",
+      "s3fs": null
+    },
+    "per_node": [
+      {
+        "hostname": "dgx2h0194.nsv.sjc4.nvmetal.net",
+        "instance_type": null,
+        "cpu_count": 96,
+        "gpu": {
+          "names": [
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H"
+          ],
+          "count": 16,
+          "mem_total_bytes": 34359738368,
+          "mem_total_gib": 32.0
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.10.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.10.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": null
+        }
+      }
+    ]
+  },
+  "num_gpus_total": 4,
+  "configs": [
+    {
+      "block": 1048576,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 62.863,
+      "rows_per_s": 3817852,
+      "num_rows_per_block": 1048576,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    },
+    {
+      "block": 1048576,
+      "gpu_fraction": 0.5,
+      "concurrency": 8,
+      "rows": 240000000,
+      "read_tokenize_s": 58.612,
+      "rows_per_s": 4094745,
+      "num_rows_per_block": 1048576,
+      "num_gpus": 0.5,
+      "actors_per_gpu": 2.0
+    },
+    {
+      "block": 2097152,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 51.693,
+      "rows_per_s": 4642790,
+      "num_rows_per_block": 2097152,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    },
+    {
+      "block": 2097152,
+      "gpu_fraction": 0.5,
+      "concurrency": 8,
+      "rows": 240000000,
+      "read_tokenize_s": 48.45,
+      "rows_per_s": 4953603,
+      "num_rows_per_block": 2097152,
+      "num_gpus": 0.5,
+      "actors_per_gpu": 2.0
+    },
+    {
+      "block": 4194304,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 41.901,
+      "rows_per_s": 5727793,
+      "num_rows_per_block": 4194304,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    },
+    {
+      "block": 4194304,
+      "gpu_fraction": 0.5,
+      "concurrency": 8,
+      "rows": 240000000,
+      "read_tokenize_s": 40.806,
+      "rows_per_s": 5881420,
+      "num_rows_per_block": 4194304,
+      "num_gpus": 0.5,
+      "actors_per_gpu": 2.0
+    },
+    {
+      "block": 8388608,
+      "gpu_fraction": 0.25,
+      "concurrency": 16,
+      "rows": 240000000,
+      "read_tokenize_s": 42.987,
+      "rows_per_s": 5583019,
+      "num_rows_per_block": 8388608,
+      "num_gpus": 0.25,
+      "actors_per_gpu": 4.0
+    },
+    {
+      "block": 8388608,
+      "gpu_fraction": 0.5,
+      "concurrency": 8,
+      "rows": 240000000,
+      "read_tokenize_s": 43.184,
+      "rows_per_s": 5557589,
+      "num_rows_per_block": 8388608,
+      "num_gpus": 0.5,
+      "actors_per_gpu": 2.0
+    }
+  ],
+  "best": {
+    "block": 4194304,
+    "gpu_fraction": 0.5,
+    "concurrency": 8,
+    "rows": 240000000,
+    "read_tokenize_s": 40.806,
+    "rows_per_s": 5881420,
+    "num_rows_per_block": 4194304,
+    "num_gpus": 0.5,
+    "actors_per_gpu": 2.0
+  },
+  "tuning_method": "fresh-process per-config runs (one Python process per (block,gpu_fraction), cold CuPy JIT each) to avoid the intermittent cuDF from_arrow_host CUDA error (cudaErrorInvalidValue) that contaminates an in-process batch_format='cudf' sweep; reliable, ~10-15% below warm steady-state."
+}
