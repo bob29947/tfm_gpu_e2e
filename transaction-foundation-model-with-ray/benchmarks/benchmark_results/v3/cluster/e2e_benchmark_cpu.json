@@ -1,0 +1,302 @@
+{
+  "engine": "cpu",
+  "dataset": "v3",
+  "timestamp": "2026-06-24T16:00:52",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/home/ray/ray_dev/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 0,
+  "num_gpus_shuffle": 0,
+  "scopes": [
+    "combined",
+    "train"
+  ],
+  "shuffle_net": "nvlink",
+  "ucx_tls": null,
+  "columns": [
+    "User",
+    "Card",
+    "Year",
+    "Month",
+    "Day",
+    "Time",
+    "Amount",
+    "Use Chip",
+    "Merchant Name",
+    "Merchant State",
+    "Zip",
+    "MCC",
+    "Is Fraud?"
+  ],
+  "read_block": 8388608,
+  "read_gpu_fraction": 0.25,
+  "read_concurrency": 16,
+  "input_blocks": 4,
+  "build_fraction": 0.5,
+  "build_concurrency": 8,
+  "rmm_pool_size": "auto",
+  "spill_memory_limit": "auto",
+  "out_base": "/mnt/nvme/tfm_e2e_out",
+  "read": {
+    "source": "nvme-cache:/mnt/nvme/tfm_data",
+    "read_source": "cache",
+    "data_uri": "s3://bobbwang-tfm-gpu-e2e/temporal_split_v3",
+    "cache_dir": "/mnt/nvme/tfm_data",
+    "cache_stats": {
+      "data_uri": "s3://bobbwang-tfm-gpu-e2e/temporal_split_v3",
+      "local_dir": "/mnt/nvme/tfm_data",
+      "files": [
+        "test.parquet",
+        "train.parquet",
+        "val.parquet"
+      ],
+      "local_paths": [
+        "/mnt/nvme/tfm_data/test.parquet",
+        "/mnt/nvme/tfm_data/train.parquet",
+        "/mnt/nvme/tfm_data/val.parquet"
+      ],
+      "num_nodes": 4,
+      "wall_seconds": 9.07,
+      "per_node": [
+        {
+          "host": "ip-192-168-55-123",
+          "dest": "/mnt/nvme/tfm_data",
+          "files": [
+            {
+              "file": "test.parquet",
+              "bytes": 296457841,
+              "seconds": 0.95,
+              "skipped": false,
+              "MBps": 296.5
+            },
+            {
+              "file": "train.parquet",
+              "bytes": 2332745196,
+              "seconds": 5.53,
+              "skipped": false,
+              "MBps": 402.2
+            },
+            {
+              "file": "val.parquet",
+              "bytes": 296393446,
+              "seconds": 1.15,
+              "skipped": false,
+              "MBps": 246.7
+            }
+          ]
+        },
+        {
+          "host": "ip-192-168-39-231",
+          "dest": "/mnt/nvme/tfm_data",
+          "files": [
+            {
+              "file": "test.parquet",
+              "bytes": 296457841,
+              "seconds": 0.95,
+              "skipped": false,
+              "MBps": 298.0
+            },
+            {
+              "file": "train.parquet",
+              "bytes": 2332745196,
+              "seconds": 5.51,
+              "skipped": false,
+              "MBps": 404.0
+            },
+            {
+              "file": "val.parquet",
+              "bytes": 296393446,
+              "seconds": 1.26,
+              "skipped": false,
+              "MBps": 224.9
+            }
+          ]
+        },
+        {
+          "host": "ip-192-168-62-186",
+          "dest": "/mnt/nvme/tfm_data",
+          "files": [
+            {
+              "file": "test.parquet",
+              "bytes": 296457841,
+              "seconds": 0.94,
+              "skipped": false,
+              "MBps": 301.9
+            },
+            {
+              "file": "train.parquet",
+              "bytes": 2332745196,
+              "seconds": 5.6,
+              "skipped": false,
+              "MBps": 396.9
+            },
+            {
+              "file": "val.parquet",
+              "bytes": 296393446,
+              "seconds": 1.15,
+              "skipped": false,
+              "MBps": 246.7
+            }
+          ]
+        },
+        {
+          "host": "ip-192-168-43-8",
+          "dest": "/mnt/nvme/tfm_data",
+          "files": [
+            {
+              "file": "test.parquet",
+              "bytes": 296457841,
+              "seconds": 1.01,
+              "skipped": false,
+              "MBps": 281.2
+            },
+            {
+              "file": "train.parquet",
+              "bytes": 2332745196,
+              "seconds": 5.46,
+              "skipped": false,
+              "MBps": 407.4
+            },
+            {
+              "file": "val.parquet",
+              "bytes": 296393446,
+              "seconds": 0.97,
+              "skipped": false,
+              "MBps": 292.2
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "instance_type": "m5dn.4xlarge",
+  "environment": {
+    "num_nodes": 4,
+    "instance_types": [
+      "m5dn.4xlarge"
+    ],
+    "gpu_model": null,
+    "gpu_mem_gib_per_device": null,
+    "total_cpus": 64,
+    "total_gpus": 0,
+    "versions": {
+      "ray": "3.0.0.dev0",
+      "cudf": null,
+      "cupy": "13.4.0",
+      "kvikio": null,
+      "pyarrow": "19.0.1",
+      "pandas": "2.3.3",
+      "numpy": "1.26.4",
+      "scikit-learn": "1.7.2",
+      "s3fs": "2026.6.0"
+    },
+    "per_node": [
+      {
+        "hostname": "ip-192-168-55-123",
+        "instance_type": "m5dn.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [],
+          "count": 0,
+          "mem_total_bytes": null,
+          "mem_total_gib": null
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": null,
+          "cupy": "13.4.0",
+          "kvikio": null,
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "1.26.4",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-39-231",
+        "instance_type": "m5dn.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [],
+          "count": 0,
+          "mem_total_bytes": null,
+          "mem_total_gib": null
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": null,
+          "cupy": "13.4.0",
+          "kvikio": null,
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "1.26.4",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-62-186",
+        "instance_type": "m5dn.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [],
+          "count": 0,
+          "mem_total_bytes": null,
+          "mem_total_gib": null
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": null,
+          "cupy": "13.4.0",
+          "kvikio": null,
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "1.26.4",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      },
+      {
+        "hostname": "ip-192-168-43-8",
+        "instance_type": "m5dn.4xlarge",
+        "cpu_count": 16,
+        "gpu": {
+          "names": [],
+          "count": 0,
+          "mem_total_bytes": null,
+          "mem_total_gib": null
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": null,
+          "cupy": "13.4.0",
+          "kvikio": null,
+          "pyarrow": "19.0.1",
+          "pandas": "2.3.3",
+          "numpy": "1.26.4",
+          "scikit-learn": "1.7.2",
+          "s3fs": "2026.6.0"
+        }
+      }
+    ]
+  },
+  "results": [
+    {
+      "in_rows": 240000000,
+      "out_seqs": 768102,
+      "e2e_s": 201.873,
+      "rows_per_s": 1188868,
+      "timed": "read+tokenize+groupby+build+write (one streamed execution)",
+      "scope": "combined"
+    },
+    {
+      "in_rows": 191957576,
+      "out_seqs": 614874,
+      "e2e_s": 157.987,
+      "rows_per_s": 1215019,
+      "timed": "read+tokenize+groupby+build+write (one streamed execution)",
+      "scope": "train"
+    }
+  ]
+}

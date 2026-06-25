@@ -81,6 +81,33 @@
 #     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/groupby_write_benchmark_$e.json \
 #     benchmarks/benchmark_results/v3/cluster/groupby_write_benchmark_$e.json; done
 #
+# ===========================================================================
+# END-TO-END (read+tokenize -> groupby+build_sequences+write) -- NVMe->NVMe, COLD
+# ===========================================================================
+# Same GPU cluster. run_e2e_cold.py runs the GPU engines COLD (a FRESH process per
+# (scope, num_partitions), each preceded by a cluster-wide CuPy/CUDA cache wipe via
+# clear_gpu_caches.py) so isolated vs fused are order-independent and directly
+# comparable. It reads the RAW v3 from per-node NVMe (s3://.../temporal_split_v3 ->
+# /mnt/nvme, un-timed) and GPU-writes the sequences to NVMe; the single clock spans
+# raw read -> sequences write (the front-half fused read_parquet_gpu materializes
+# its tokenized output -- freeing the GPUs -- before the fused gpu_groupby_map_write
+# back half, the natural NB02 handoff, all in-clock). Tuned: read block=8388608 /
+# frac=0.25 (16 actors), --input-blocks 4; fused partitions 8,16 (L4 24GB OOMs
+# lower); isolated 32. Runs BOTH scopes (combined=train+val+test, and train-only) so
+# we keep whichever rows/s is better. Requires the head/worker ray/data parity
+# rsync above (the fused GPUShuffleOperator must match on every node).
+#   ray exec cluster/ray-gpu-tfm.yaml \
+#     'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/run_e2e_cold.py \
+#        --engine both --scope both --ray-address auto --dataset v3 \
+#        --data-uri s3://bobbwang-tfm-gpu-e2e/temporal_split_v3 \
+#        --cache-dir /mnt/nvme/tfm_data --out-dir /mnt/nvme/tfm_e2e_out --read-source cache \
+#        --results-subdir cluster --instance-type g6.4xlarge 2>&1 | tee /home/ray/gpu_e2e.log'
+#
+# Pull the e2e GPU result JSONs back locally:
+#   for e in isolated fused; do ray rsync-down cluster/ray-gpu-tfm.yaml \
+#     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/e2e_benchmark_$e.json \
+#     benchmarks/benchmark_results/v3/cluster/e2e_benchmark_$e.json; done
+#
 # Tear down:
 #   ray down cluster/ray-gpu-tfm.yaml -y
 

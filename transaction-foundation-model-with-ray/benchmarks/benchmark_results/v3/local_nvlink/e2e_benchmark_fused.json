@@ -1,0 +1,200 @@
+{
+  "engine": "fused",
+  "dataset": "v3",
+  "timestamp": "2026-06-24T22:22:26",
+  "ray_version": "3.0.0.dev0",
+  "ray_data_path": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/ray-worktree/python/ray/data/__init__.py",
+  "num_cpus": 64,
+  "num_gpus": 4,
+  "num_gpus_shuffle": 4,
+  "scopes": [
+    "combined",
+    "train"
+  ],
+  "shuffle_net": "nvlink",
+  "ucx_tls": null,
+  "columns": [
+    "User",
+    "Card",
+    "Year",
+    "Month",
+    "Day",
+    "Time",
+    "Amount",
+    "Use Chip",
+    "Merchant Name",
+    "Merchant State",
+    "Zip",
+    "MCC",
+    "Is Fraud?"
+  ],
+  "read_block": 8388608,
+  "read_gpu_fraction": 0.25,
+  "read_concurrency": 16,
+  "input_blocks": 4,
+  "build_fraction": 0.5,
+  "build_concurrency": 8,
+  "rmm_pool_size": "auto",
+  "spill_memory_limit": "auto",
+  "out_base": "/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/_scratch/e2e",
+  "read": {
+    "source": "local-disk:/raid/spark-team/bobbwang/projects/tfm_gpu_e2e/transaction-foundation-model-with-ray/data/TabFormer/temporal_split_v3",
+    "read_source": "local",
+    "data_uri": null,
+    "cache_dir": null,
+    "cache_stats": null
+  },
+  "instance_type": null,
+  "environment": {
+    "num_nodes": 1,
+    "instance_types": [],
+    "gpu_model": "Tesla V100-SXM3-32GB-H",
+    "gpu_mem_gib_per_device": 32.0,
+    "total_cpus": 64,
+    "total_gpus": 4,
+    "versions": {
+      "ray": "3.0.0.dev0",
+      "cudf": "25.10.0",
+      "cupy": "14.1.1",
+      "kvikio": "25.10.0",
+      "pyarrow": "19.0.1",
+      "pandas": "2.2.3",
+      "numpy": "2.2.6",
+      "scikit-learn": "1.7.2",
+      "s3fs": null
+    },
+    "per_node": [
+      {
+        "hostname": "dgx2h0194.nsv.sjc4.nvmetal.net",
+        "instance_type": null,
+        "cpu_count": 96,
+        "gpu": {
+          "names": [
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H",
+            "Tesla V100-SXM3-32GB-H"
+          ],
+          "count": 16,
+          "mem_total_bytes": 34359738368,
+          "mem_total_gib": 32.0
+        },
+        "versions": {
+          "ray": "3.0.0.dev0",
+          "cudf": "25.10.0",
+          "cupy": "14.1.1",
+          "kvikio": "25.10.0",
+          "pyarrow": "19.0.1",
+          "pandas": "2.2.3",
+          "numpy": "2.2.6",
+          "scikit-learn": "1.7.2",
+          "s3fs": null
+        }
+      }
+    ]
+  },
+  "results": [
+    {
+      "in_rows": 240000000,
+      "out_seqs": 768102,
+      "e2e_s": 46.595,
+      "rows_per_s": 5150793,
+      "read_tokenize_s": 32.095,
+      "backhalf_s": 14.5,
+      "num_partitions": 8,
+      "input_blocks": 4,
+      "presort": false,
+      "write_kwargs": null,
+      "out_dtype": "int64",
+      "timed": "read+tokenize -> fused shuffle+build+write (one clock)",
+      "scope": "combined",
+      "partition_sweep": [
+        {
+          "in_rows": 240000000,
+          "out_seqs": 768102,
+          "e2e_s": 48.595,
+          "rows_per_s": 4938791,
+          "read_tokenize_s": 34.075,
+          "backhalf_s": 14.52,
+          "num_partitions": 4,
+          "input_blocks": 4,
+          "presort": false,
+          "write_kwargs": null,
+          "out_dtype": "int64",
+          "timed": "read+tokenize -> fused shuffle+build+write (one clock)"
+        },
+        {
+          "in_rows": 240000000,
+          "out_seqs": 768102,
+          "e2e_s": 46.595,
+          "rows_per_s": 5150793,
+          "read_tokenize_s": 32.095,
+          "backhalf_s": 14.5,
+          "num_partitions": 8,
+          "input_blocks": 4,
+          "presort": false,
+          "write_kwargs": null,
+          "out_dtype": "int64",
+          "timed": "read+tokenize -> fused shuffle+build+write (one clock)"
+        }
+      ]
+    },
+    {
+      "in_rows": 191957576,
+      "out_seqs": 614874,
+      "e2e_s": 38.402,
+      "rows_per_s": 4998636,
+      "read_tokenize_s": 25.147,
+      "backhalf_s": 13.255,
+      "num_partitions": 4,
+      "input_blocks": 4,
+      "presort": false,
+      "write_kwargs": null,
+      "out_dtype": "int64",
+      "timed": "read+tokenize -> fused shuffle+build+write (one clock)",
+      "scope": "train",
+      "partition_sweep": [
+        {
+          "in_rows": 191957576,
+          "out_seqs": 614874,
+          "e2e_s": 38.402,
+          "rows_per_s": 4998636,
+          "read_tokenize_s": 25.147,
+          "backhalf_s": 13.255,
+          "num_partitions": 4,
+          "input_blocks": 4,
+          "presort": false,
+          "write_kwargs": null,
+          "out_dtype": "int64",
+          "timed": "read+tokenize -> fused shuffle+build+write (one clock)"
+        },
+        {
+          "in_rows": 191957576,
+          "out_seqs": 614874,
+          "e2e_s": 39.804,
+          "rows_per_s": 4822625,
+          "read_tokenize_s": 26.27,
+          "backhalf_s": 13.534,
+          "num_partitions": 8,
+          "input_blocks": 4,
+          "presort": false,
+          "write_kwargs": null,
+          "out_dtype": "int64",
+          "timed": "read+tokenize -> fused shuffle+build+write (one clock)"
+        }
+      ]
+    }
+  ]
+}

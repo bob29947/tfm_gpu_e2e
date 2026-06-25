@@ -56,6 +56,27 @@
 #     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/groupby_write_benchmark_cpu.json \
 #     benchmarks/benchmark_results/v3/cluster/groupby_write_benchmark_cpu.json
 #
+# ===========================================================================
+# END-TO-END CPU baseline -- NVMe->NVMe, natural
+# ===========================================================================
+# The whole pipeline as ONE streamed execution on Ray defaults (no tuning):
+#   read_parquet(NVMe) -> map_batches(cpu_tokenize_batch, pandas)
+#   -> groupby(uc_key).map_groups(build_sequences) -> write_parquet(NVMe)
+# The single clock spans the raw read -> sequences write. Reads the raw v3 from the
+# per-node NVMe cache (s3://.../temporal_split_v3 -> /mnt/nvme, un-timed) and writes
+# the sequences to NVMe. Runs BOTH scopes (combined=train+val+test, and train-only).
+#   ray exec cluster/ray-cpu-tfm.yaml \
+#     'cd /home/ray/tfm && AWS_DEFAULT_REGION=us-west-2 python -u benchmarks/benchmark_e2e.py \
+#        --engine cpu --scope both --ray-address auto --dataset v3 \
+#        --data-uri s3://bobbwang-tfm-gpu-e2e/temporal_split_v3 \
+#        --cache-dir /mnt/nvme/tfm_data --out-dir /mnt/nvme/tfm_e2e_out --read-source cache \
+#        --results-subdir cluster --instance-type m5dn.4xlarge 2>&1 | tee /home/ray/cpu_e2e.log'
+#
+# Pull the e2e CPU JSON back locally:
+#   ray rsync-down cluster/ray-cpu-tfm.yaml \
+#     /home/ray/tfm/benchmarks/benchmark_results/v3/cluster/e2e_benchmark_cpu.json \
+#     benchmarks/benchmark_results/v3/cluster/e2e_benchmark_cpu.json
+#
 # Tear down:
 #   ray down cluster/ray-cpu-tfm.yaml -y
 
