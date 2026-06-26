@@ -86,7 +86,12 @@ os.environ.setdefault("RAY_DISABLE_USAGE_STATS", "1")
 
 DATASETS = {"v1": "temporal_split", "v3": "temporal_split_v3"}
 SPLITS = ("train", "val", "test")
-SCOPES = {"combined": list(SPLITS), "train": ["train"]}
+SCOPES = {
+    "combined": list(SPLITS),
+    "train": ["train"],
+    "val": ["val"],
+    "test": ["test"],
+}
 
 # Columns the tokenizer needs (original TabFormer names); every engine projects to
 # these so the read is apples-to-apples.
@@ -94,6 +99,10 @@ TOKENIZER_COLUMNS = [
     "User", "Card", "Year", "Month", "Day", "Time", "Amount", "Use Chip",
     "Merchant Name", "Merchant State", "Zip", "MCC", "Is Fraud?",
 ]
+
+# The sequence corpus does not consume the fraud label; the user-range fused path
+# keeps data on device and skips this column entirely.
+SEQUENCE_TOKENIZER_COLUMNS = [c for c in TOKENIZER_COLUMNS if c != "Is Fraud?"]
 
 # UCX transport selection for the rapidsmpf/UCXX shuffle (back half).
 SHUFFLE_NET = {"nvlink": None, "cloud-like": "^cuda_ipc"}
@@ -112,7 +121,9 @@ def _results_dir(dataset: str, subdir: str = None) -> Path:
     return d
 
 
-def _out_dir(out_base: Path, engine: str, scope: str) -> str:
+def _out_dir(out_base: Path, engine: str, scope: str, output_layout: str = "benchmark") -> str:
+    if output_layout == "notebook":
+        return str(out_base / scope)
     return str(out_base / f"_e2e_out_{engine}" / scope)
 
 
@@ -158,8 +169,8 @@ def _front_hybrid(paths, tok_batch, frac, conc):
     import ray.data
     from ray.data import ActorPoolStrategy
     from src import ray_common as C
-    from src.ray_tokenize import GPUTokenizer
     from src.gpu_sequence import split_token_matrix
+    from src.ray_tokenize import GPUTokenizer
 
     return (
         ray.data.read_parquet(paths, columns=TOKENIZER_COLUMNS)
@@ -179,8 +190,8 @@ def _front_fused(paths, block, frac, conc, cufile_policy, align_row_groups):
     """read_parquet_gpu (disk->VRAM read+tokenize) -> split to flat columns."""
     import ray.data
     from src import ray_common as C
-    from src.ray_tokenize import GPUTokenizer
     from src.gpu_sequence import split_token_matrix
+    from src.ray_tokenize import GPUTokenizer
 
     read_gpu = _resolve_read_parquet_gpu()
     return read_gpu(
@@ -204,6 +215,63 @@ def _handoff(ds_tok, input_blocks):
     if input_blocks:
         ds_tok = ds_tok.repartition(input_blocks, shuffle=False)
     return ds_tok.materialize()
+
+
+def _metadata_user_bounds(paths) -> tuple[int, int]:
+    """Read Parquet footer stats to find the inclusive min/max User id."""
+    import pyarrow.parquet as pq
+
+    mins = []
+    maxs = []
+    for path in paths:
+        pf = pq.ParquetFile(path)
+        try:
+            user_idx = pf.schema.names.index("User")
+        except ValueError as exc:
+            raise RuntimeError(f"{path} has no User column") from exc
+        for rg_idx in range(pf.metadata.num_row_groups):
+            stats = pf.metadata.row_group(rg_idx).column(user_idx).statistics
+            if stats is None or stats.min is None or stats.max is None:
+                raise RuntimeError(
+                    f"{path} row group {rg_idx} is missing User min/max stats"
+                )
+            mins.append(int(stats.min))
+            maxs.append(int(stats.max))
+    if not mins:
+        raise RuntimeError("No parquet row groups found while deriving User ranges")
+    return min(mins), max(maxs)
+
+
+def _user_partition_ranges(paths, num_partitions: int):
+    """Split the observed User id span into near-even half-open ranges."""
+    import math
+
+    if num_partitions <= 0:
+        raise ValueError(f"num_partitions must be > 0, got {num_partitions}")
+    user_min, user_max = _metadata_user_bounds(paths)
+    total_users = user_max - user_min + 1
+    step = max(1, math.ceil(total_users / num_partitions))
+    ranges = []
+    part_id = 0
+    lo = user_min
+    while lo <= user_max:
+        hi = min(user_max + 1, lo + step)
+        ranges.append((int(lo), int(hi), int(part_id)))
+        lo = hi
+        part_id += 1
+    return ranges
+
+
+def _assign_ranges_to_workers(ranges, num_workers: int):
+    """Chunk contiguous user ranges across full-GPU workers."""
+    num_workers = max(1, num_workers)
+    groups = []
+    for worker_idx in range(num_workers):
+        start = worker_idx * len(ranges) // num_workers
+        end = (worker_idx + 1) * len(ranges) // num_workers
+        if start < end:
+            groups.append(ranges[start:end])
+    return groups
 
 
 # --------------------------------------------------------------------------- #
@@ -330,16 +398,144 @@ def _time_fused(paths, out_dir, n_in, *, block, frac, conc, cufile_policy,
             "timed": "read+tokenize -> fused shuffle+build+write (one clock)"}
 
 
+def _resolve_user_range_plan(paths, num_partitions: int) -> dict:
+    paths = list(paths)
+    columns = SEQUENCE_TOKENIZER_COLUMNS
+    ranges = _user_partition_ranges(paths, num_partitions)
+    return {
+        "paths": list(paths),
+        "ranges": ranges,
+        "columns": columns,
+    }
+
+
+def _start_user_range_workers(plan: dict, *, num_gpus, cufile_policy,
+                              write_kwargs, out_dtype,
+                              prepare_original_in_worker=False,
+                              tensor_output=False):
+    import ray
+
+    from src.gpu_user_range_e2e import GPUUserRangeE2EWorker
+
+    ranges = plan["ranges"]
+    worker_ranges = _assign_ranges_to_workers(ranges, num_gpus)
+
+    t_setup0 = time.time()
+    workers = [
+        GPUUserRangeE2EWorker.options(scheduling_strategy="SPREAD").remote(
+            cufile_policy=cufile_policy,
+            out_dtype=out_dtype,
+            write_kwargs=write_kwargs,
+            prepare_original_in_worker=prepare_original_in_worker,
+            tensor_output=tensor_output,
+        )
+        for _ in worker_ranges
+    ]
+    ray.get([w.ready.remote() for w in workers])
+    setup_s = time.time() - t_setup0
+    return workers, worker_ranges, setup_s
+
+
+def _record_user_range_result(actor_stats, e2e, n_in, plan, worker_ranges, *,
+                              setup_s, write_kwargs, out_dtype,
+                              prepare_original_in_worker=False,
+                              tensor_output=False):
+    ranges = plan["ranges"]
+
+    n_seen = sum(s["in_rows"] for s in actor_stats)
+    if n_seen != n_in:
+        raise RuntimeError(
+            f"user-range fused path read {n_seen:,} rows, expected {n_in:,}"
+        )
+    n_out = sum(s["out_seqs"] for s in actor_stats)
+    read_tokenize_s = max((s["read_tokenize_s"] for s in actor_stats), default=0)
+    build_s = max((s["build_s"] for s in actor_stats), default=0)
+    write_s = max((s["write_s"] for s in actor_stats), default=0)
+    prepare_s = max((s.get("prepare_s", 0) for s in actor_stats), default=0)
+    max_actor_s = max((s["actor_s"] for s in actor_stats), default=0)
+
+    return {"in_rows": n_in, "out_seqs": n_out, "e2e_s": round(e2e, 3),
+            "rows_per_s": round(n_in / e2e) if e2e > 0 else None,
+            "read_tokenize_s": read_tokenize_s,
+            "prepare_s": prepare_s,
+            "build_s": build_s,
+            "write_s": write_s,
+            "max_actor_s": max_actor_s,
+            "setup_s": round(setup_s, 3),
+            "num_partitions": len(ranges), "num_workers": len(worker_ranges),
+            "prepare_original_in_worker": prepare_original_in_worker,
+            "tensor_output": tensor_output,
+            "user_ranges": [{"lo": lo, "hi": hi, "partition": pid}
+                            for lo, hi, pid in ranges],
+            "actor_stats": actor_stats,
+            "write_kwargs": write_kwargs, "out_dtype": out_dtype,
+            "strategy": "user-range",
+            "timed": "read+tokenize+build+write in full-GPU user-range actors"}
+
+
+def _run_user_range_plan(workers, worker_ranges, plan, out_dir, n_in, *,
+                         setup_s, write_kwargs, out_dtype,
+                         prepare_original_in_worker=False,
+                         tensor_output=False, on_cluster=False):
+    import ray
+
+    if len(worker_ranges) != len(workers):
+        raise RuntimeError(
+            f"user-range plan needs {len(worker_ranges)} workers, "
+            f"but {len(workers)} actors are available"
+        )
+
+    _reset_out_dir(out_dir, on_cluster)
+    t0 = time.time()
+    refs = [
+        w.run.remote(
+            paths=plan["paths"],
+            user_ranges=rs,
+            out_dir=out_dir,
+            columns=plan["columns"],
+        )
+        for w, rs in zip(workers, worker_ranges)
+    ]
+    actor_stats = ray.get(refs)
+    e2e = time.time() - t0
+    return _record_user_range_result(
+        actor_stats, e2e, n_in, plan, worker_ranges, setup_s=setup_s,
+        write_kwargs=write_kwargs, out_dtype=out_dtype,
+        prepare_original_in_worker=prepare_original_in_worker,
+        tensor_output=tensor_output,
+    )
+
+
+def _time_fused_user_range(paths, out_dir, n_in, *, cufile_policy,
+                           num_partitions, num_gpus, write_kwargs, out_dtype,
+                           prepare_original_in_worker=False,
+                           tensor_output=False,
+                           on_cluster=False, **_):
+    plan = _resolve_user_range_plan(paths, num_partitions)
+    workers, worker_ranges, setup_s = _start_user_range_workers(
+        plan, num_gpus=num_gpus, cufile_policy=cufile_policy,
+        write_kwargs=write_kwargs, out_dtype=out_dtype,
+        prepare_original_in_worker=prepare_original_in_worker,
+        tensor_output=tensor_output,
+    )
+    return _run_user_range_plan(
+        workers, worker_ranges, plan, out_dir, n_in, setup_s=setup_s,
+        write_kwargs=write_kwargs, out_dtype=out_dtype,
+        prepare_original_in_worker=prepare_original_in_worker,
+        tensor_output=tensor_output, on_cluster=on_cluster,
+    )
+
+
 # --------------------------------------------------------------------------- #
 def run_engine(engine: str, runner, scopes, make_paths, out_base, n_in_by_scope,
-               sweep_partitions, **kw) -> dict:
+               sweep_partitions, output_layout="benchmark", **kw) -> dict:
     """Run ``engine`` over each scope. For the GPU engines, sweep num_partitions and
     keep the best (rows/s) per scope; cpu ignores partitions."""
     print(f"\n=== {engine.upper()} end-to-end ===")
     results = []
     for scope in scopes:
         paths = make_paths(SCOPES[scope])
-        out_dir = _out_dir(out_base, engine, scope)
+        out_dir = _out_dir(out_base, engine, scope, output_layout)
         n_in = n_in_by_scope[scope]
         partitions = sweep_partitions if engine in ("isolated", "fused") else [None]
         cfgs = []
@@ -359,6 +555,17 @@ def run_engine(engine: str, runner, scopes, make_paths, out_base, n_in_by_scope,
                          f"| build {rec['build_s']:.1f} | write {rec['write_s']:.1f}]")
             elif "backhalf_s" in rec:
                 stage = f"  [rt {rec['read_tokenize_s']:.1f} | back {rec['backhalf_s']:.1f}]"
+            elif "max_actor_s" in rec:
+                setup = (
+                    f"setup {rec['setup_s']:.1f} | "
+                    if "setup_s" in rec else ""
+                )
+                prep = (
+                    f"prep {rec['prepare_s']:.1f} | "
+                    if rec.get("prepare_s") else ""
+                )
+                stage = (f"  [{setup}rt {rec['read_tokenize_s']:.1f} | {prep}build {rec['build_s']:.1f} "
+                         f"| write {rec['write_s']:.1f} | actor {rec['max_actor_s']:.1f}]")
             ptag = f" p={npart}" if npart is not None else ""
             print(f"[{scope:8s}{ptag}] in={rec['in_rows']:>12,} seqs={rec['out_seqs'] or 0:>10,} | "
                   f"e2e {rec['e2e_s']:7.1f}s ({(rec['rows_per_s'] or 0):>10,} rows/s){stage}")
@@ -371,6 +578,88 @@ def run_engine(engine: str, runner, scopes, make_paths, out_base, n_in_by_scope,
             entry["partition_sweep"] = cfgs
         results.append(entry)
     return {"engine": engine, "results": results}
+
+
+def run_fused_user_range_reused(scopes, make_paths, out_base, n_in_by_scope,
+                                sweep_partitions, output_layout="benchmark",
+                                **kw) -> dict:
+    """Run split scopes through one warm user-range actor pool."""
+    if len(sweep_partitions) != 1:
+        raise ValueError("--reuse-user-range-actors requires one --num-partitions value")
+    num_partitions = sweep_partitions[0]
+
+    print("\n=== FUSED end-to-end (reused user-range actors) ===")
+    first_scope = scopes[0]
+    first_plan = _resolve_user_range_plan(
+        make_paths(SCOPES[first_scope]),
+        num_partitions,
+    )
+    workers, first_worker_ranges, setup_s = _start_user_range_workers(
+        first_plan,
+        num_gpus=kw["num_gpus"],
+        cufile_policy=kw["cufile_policy"],
+        write_kwargs=kw["write_kwargs"],
+        out_dtype=kw["out_dtype"],
+        prepare_original_in_worker=kw.get("prepare_original_in_worker", False),
+        tensor_output=kw.get("tensor_output", False),
+    )
+    print(f"  shared actor setup: {setup_s:.3f}s ({len(workers)} workers)")
+
+    results = []
+    for scope in scopes:
+        if scope == first_scope:
+            plan = first_plan
+            worker_ranges = first_worker_ranges
+        else:
+            plan = _resolve_user_range_plan(
+                make_paths(SCOPES[scope]),
+                num_partitions,
+            )
+            worker_ranges = _assign_ranges_to_workers(plan["ranges"], len(workers))
+        out_dir = _out_dir(out_base, "fused", scope, output_layout)
+        rec = _run_user_range_plan(
+            workers, worker_ranges, plan, out_dir, n_in_by_scope[scope],
+            setup_s=0.0,
+            write_kwargs=kw["write_kwargs"],
+            out_dtype=kw["out_dtype"],
+            prepare_original_in_worker=kw.get("prepare_original_in_worker", False),
+            tensor_output=kw.get("tensor_output", False),
+            on_cluster=kw.get("on_cluster", False),
+        )
+        rec["scope"] = scope
+        rec["actor_reuse"] = True
+        rec["shared_setup_s"] = round(setup_s, 3)
+        prep = f"prep {rec['prepare_s']:.1f} | " if rec.get("prepare_s") else ""
+        stage = (f"  [rt {rec['read_tokenize_s']:.1f} | {prep}build {rec['build_s']:.1f} "
+                 f"| write {rec['write_s']:.1f} | actor {rec['max_actor_s']:.1f}]")
+        print(f"[{scope:8s} p={num_partitions}] in={rec['in_rows']:>12,} "
+              f"seqs={rec['out_seqs']:>10,} | e2e {rec['e2e_s']:7.1f}s "
+              f"({rec['rows_per_s']:>10,} rows/s){stage}")
+        results.append(rec)
+
+    total_rows = sum(r["in_rows"] for r in results)
+    total_seqs = sum(r["out_seqs"] for r in results)
+    total_e2e_s = sum(r["e2e_s"] for r in results)
+    setup_plus_e2e_s = setup_s + total_e2e_s
+    rows_per_s_including_setup = (
+        round(total_rows / setup_plus_e2e_s)
+        if setup_plus_e2e_s > 0 else None
+    )
+    print(f"[splits total] in={total_rows:>12,} seqs={total_seqs:>10,} | "
+          f"shared setup {setup_s:.1f}s + e2e {total_e2e_s:.1f}s = "
+          f"{setup_plus_e2e_s:.1f}s "
+          f"({rows_per_s_including_setup or 0:>10,} rows/s incl setup)")
+    return {
+        "engine": "fused",
+        "actor_reuse": True,
+        "shared_setup_s": round(setup_s, 3),
+        "total_rows": total_rows,
+        "total_out_seqs": total_seqs,
+        "total_e2e_s": round(total_e2e_s, 3),
+        "setup_plus_e2e_s": round(setup_plus_e2e_s, 3),
+        "rows_per_s_including_shared_setup": rows_per_s_including_setup,
+        "results": results,
+    }
 
 
 def write_report(report: dict, results_dir: Path, dataset: str, meta: dict) -> Path:
@@ -391,7 +680,8 @@ def main() -> None:
     p = argparse.ArgumentParser(description="End-to-end TFM sequence-prep CPU/isolated/fused benchmark.")
     p.add_argument("--engine", choices=["cpu", "isolated", "fused", "all"], default="all")
     p.add_argument("--dataset", choices=list(DATASETS), default="v3")
-    p.add_argument("--scope", choices=["combined", "train", "both"], default="both")
+    p.add_argument("--scope", choices=["combined", "train", "val", "test", "both", "splits"],
+                   default="both")
     p.add_argument("--num-cpus", type=int, default=64)
     p.add_argument("--num-gpus", type=int, default=4)
     # read+tokenize tuned knobs (isolated-hybrid & fused)
@@ -419,7 +709,19 @@ def main() -> None:
                    choices=["default", "snappy", "zstd", "none"])
     p.add_argument("--row-group-size-rows", type=int, default=None)
     p.add_argument("--fused-presort", action="store_true")
-    p.add_argument("--out-dtype", choices=["int64", "int32"], default="int64")
+    p.add_argument("--fused-groupby-strategy", choices=["shuffle", "user-range"],
+                   default="shuffle",
+                   help="fused engine strategy: global GPU hash shuffle, or a "
+                        "TabFormer user-range fast path that avoids the shuffle.")
+    p.add_argument("--prepare-original-in-worker", action="store_true",
+                   help="user-range fused only: read original split parquet and do "
+                        "the prepared-code projection/sort inside the timed GPU "
+                        "worker before sequence assembly.")
+    p.add_argument("--reuse-user-range-actors", action="store_true",
+                   help="user-range fused only: start the GPU actor pool once and "
+                        "reuse it across all requested scopes, reporting shared "
+                        "setup separately from each split clock.")
+    p.add_argument("--out-dtype", choices=["int64", "int32", "int16"], default="int64")
     p.add_argument("--shuffle-net", choices=list(SHUFFLE_NET), default="nvlink")
     # cloud / IO
     p.add_argument("--ray-address", default=None)
@@ -430,6 +732,9 @@ def main() -> None:
     p.add_argument("--read-source", choices=["cache", "local"], default=None)
     p.add_argument("--out-dir", default=None,
                    help="NVMe base dir for the written sequences (default: cache-dir or local scratch).")
+    p.add_argument("--output-layout", choices=["benchmark", "notebook"], default="benchmark",
+                   help="benchmark -> <out>/_e2e_out_<engine>/<scope>; notebook -> "
+                        "<out>/{train,val,test}, matching NB02/NB03 handoff.")
     p.add_argument("--results-subdir", default=None)
     p.add_argument("--instance-type", default=None)
     args = p.parse_args()
@@ -451,9 +756,43 @@ def main() -> None:
         fused_write_kwargs["row_group_size_rows"] = args.row_group_size_rows
     fused_write_kwargs = fused_write_kwargs or None
 
-    scopes = ["combined", "train"] if args.scope == "both" else [args.scope]
+    if args.scope == "both":
+        scopes = ["combined", "train"]
+    elif args.scope == "splits":
+        scopes = ["train", "val", "test"]
+    else:
+        scopes = [args.scope]
     engines = ["cpu", "isolated", "fused"] if args.engine == "all" else [args.engine]
     want_gpu = any(e in engines for e in ("isolated", "fused"))
+    if args.fused_groupby_strategy == "user-range" and engines != ["fused"]:
+        raise SystemExit(
+            "--fused-groupby-strategy user-range requires --engine fused"
+        )
+    if args.prepare_original_in_worker and (
+        engines != ["fused"] or args.fused_groupby_strategy != "user-range"
+    ):
+        raise SystemExit(
+            "--prepare-original-in-worker requires "
+            "--engine fused --fused-groupby-strategy user-range"
+        )
+    if args.fused_groupby_strategy == "user-range" and not args.prepare_original_in_worker:
+        raise SystemExit(
+            "--fused-groupby-strategy user-range requires "
+            "--prepare-original-in-worker so the original parquet conversion is timed"
+        )
+    if args.reuse_user_range_actors:
+        if engines != ["fused"] or args.fused_groupby_strategy != "user-range":
+            raise SystemExit(
+                "--reuse-user-range-actors requires "
+                "--engine fused --fused-groupby-strategy user-range"
+            )
+        if len(args.num_partitions) != 1:
+            raise SystemExit(
+                "--reuse-user-range-actors requires exactly one "
+                "--num-partitions value"
+            )
+    if args.output_layout == "notebook" and engines != ["fused"]:
+        raise SystemExit("--output-layout notebook is only supported with --engine fused")
     read_source = args.read_source or ("cache" if args.cache_dir else "local")
     if read_source == "cache" and not (args.data_uri and args.cache_dir):
         raise SystemExit("--read-source cache requires --data-uri and --cache-dir")
@@ -532,11 +871,20 @@ def main() -> None:
     # Input row counts per scope (outside the clock).
     n_in_by_scope = {sc: ray.data.read_parquet(make_paths(SCOPES[sc])).count() for sc in scopes}
 
+    active_columns = (
+        SEQUENCE_TOKENIZER_COLUMNS
+        if args.fused_groupby_strategy == "user-range"
+        else TOKENIZER_COLUMNS
+    )
     meta = {"num_cpus": total_cpus, "num_gpus": total_gpus, "num_gpus_shuffle": num_gpus,
             "scopes": scopes, "shuffle_net": args.shuffle_net, "ucx_tls": ucx_tls,
-            "columns": TOKENIZER_COLUMNS,
+            "columns": active_columns,
             "read_block": args.read_block, "read_gpu_fraction": args.read_gpu_fraction,
             "read_concurrency": read_conc, "input_blocks": args.input_blocks,
+            "fused_groupby_strategy": args.fused_groupby_strategy,
+            "prepare_original_in_worker": args.prepare_original_in_worker,
+            "reuse_user_range_actors": args.reuse_user_range_actors,
+            "output_layout": args.output_layout,
             "hybrid_batch": args.hybrid_batch,
             "build_fraction": args.build_fraction, "build_concurrency": build_conc,
             "rmm_pool_size": args.rmm_pool_size, "spill_memory_limit": args.spill_memory_limit,
@@ -558,19 +906,39 @@ def main() -> None:
         if "cpu" in engines:
             reports["cpu"] = run_engine(
                 "cpu", _time_cpu, scopes, make_paths, out_base, n_in_by_scope, [None],
+                output_layout=args.output_layout,
                 default_shuffle_strategy=default_shuffle_strategy, **common)
         if "isolated" in engines:
             reports["isolated"] = run_engine(
                 "isolated", _time_isolated, scopes, make_paths, out_base, n_in_by_scope,
                 args.num_partitions, hybrid_batch=args.hybrid_batch,
+                output_layout=args.output_layout,
                 build_fraction=args.build_fraction,
                 build_concurrency=build_conc, **gpu_common)
         if "fused" in engines:
-            reports["fused"] = run_engine(
-                "fused", _time_fused, scopes, make_paths, out_base, n_in_by_scope,
-                args.num_partitions, cufile_policy=args.cufile_policy,
-                align_row_groups=not args.no_align_row_groups, presort=args.fused_presort,
-                write_kwargs=fused_write_kwargs, out_dtype=args.out_dtype, **gpu_common)
+            fused_runner = (
+                _time_fused_user_range
+                if args.fused_groupby_strategy == "user-range"
+                else _time_fused
+            )
+            if args.reuse_user_range_actors:
+                reports["fused"] = run_fused_user_range_reused(
+                    scopes, make_paths, out_base, n_in_by_scope,
+                    args.num_partitions, cufile_policy=args.cufile_policy,
+                    write_kwargs=fused_write_kwargs, out_dtype=args.out_dtype,
+                    prepare_original_in_worker=args.prepare_original_in_worker,
+                    tensor_output=(args.output_layout == "notebook"),
+                    output_layout=args.output_layout, **gpu_common)
+            else:
+                reports["fused"] = run_engine(
+                    "fused", fused_runner, scopes, make_paths, out_base, n_in_by_scope,
+                    args.num_partitions, cufile_policy=args.cufile_policy,
+                    align_row_groups=not args.no_align_row_groups,
+                    presort=args.fused_presort,
+                    write_kwargs=fused_write_kwargs, out_dtype=args.out_dtype,
+                    prepare_original_in_worker=args.prepare_original_in_worker,
+                    tensor_output=(args.output_layout == "notebook"),
+                    output_layout=args.output_layout, **gpu_common)
     finally:
         ray.shutdown()
 

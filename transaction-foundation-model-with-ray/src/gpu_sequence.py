@@ -34,6 +34,7 @@ __all__ = [
     "N_FIELDS",
     "TOKEN_COLS",
     "build_sequences_gpu",
+    "build_sequences_presorted_gpu",
     "GPUSequenceBuilder",
     "split_token_matrix",
     "build_sequences_from_cols",
@@ -99,7 +100,8 @@ def build_sequences_gpu(df, seq_length: int = C.SEQ_LENGTH,
                         key_col: str = "uc_key", ts_col: str = "ts",
                         bos: int = C.BOS_TOKEN_ID, eos: int = C.EOS_TOKEN_ID,
                         sep: int = C.SEP_TOKEN_ID, pad: int = C.PAD_TOKEN_ID,
-                        out_col: str = "input_ids", out_dtype: str = "int64"):
+                        out_col: str = "input_ids", out_dtype: str = "int64",
+                        return_matrix: bool = False):
     """Vectorized on-device ``build_sequences`` over a whole shuffled partition.
 
     ``df`` is a ``cudf.DataFrame`` holding one or more *complete* ``uc_key`` groups
@@ -130,8 +132,11 @@ def build_sequences_gpu(df, seq_length: int = C.SEQ_LENGTH,
         )
 
     if len(df) == 0:
+        empty = cp.empty((0, seq_length), dtype=out_dtype)
+        if return_matrix:
+            return empty
         return cudf.DataFrame({out_col: _fixed_list_series(
-            cp.empty((0, seq_length), dtype=out_dtype), cudf, cp)})
+            empty, cudf, cp)})
 
     # 1. Co-locate + time-order each group's transactions.
     df = df.sort_values([key_col, ts_col], ignore_index=True)
@@ -162,6 +167,84 @@ def build_sequences_gpu(df, seq_length: int = C.SEQ_LENGTH,
     is_last_in_chunk = (j == (chunk_size - 1)) | (r == (gsize - 1))
     flat[row_off + base + n_fields] = cp.where(is_last_in_chunk, eos, sep)
 
+    if return_matrix:
+        return out
+    return cudf.DataFrame({out_col: _fixed_list_series(out, cudf, cp)})
+
+
+def build_sequences_presorted_gpu(df, seq_length: int = C.SEQ_LENGTH,
+                                  chunk_size: int = C.SEQ_CHUNK_SIZE,
+                                  token_cols=None, key_col: str = "uc_key",
+                                  bos: int = C.BOS_TOKEN_ID,
+                                  eos: int = C.EOS_TOKEN_ID,
+                                  sep: int = C.SEP_TOKEN_ID,
+                                  pad: int = C.PAD_TOKEN_ID,
+                                  out_col: str = "input_ids",
+                                  out_dtype: str = "int64",
+                                  return_matrix: bool = False):
+    """Build sequences when rows are already sorted by ``key_col`` then time.
+
+    The CSV-derived fast layout writes each user range sorted by
+    ``(User, Card, Year, Month, Day, Time)``. Tokenization preserves row order, so
+    the expensive partition-wide ``sort_values([uc_key, ts])`` and cuDF groupby
+    cumcount/size calls in :func:`build_sequences_gpu` can be replaced with simple
+    device prefix arithmetic over the already-contiguous groups.
+    """
+    import cudf
+    import cupy as cp
+
+    token_cols = list(token_cols) if token_cols is not None else TOKEN_COLS
+    n_fields = len(token_cols)
+    stride = n_fields + 1
+    need = 1 + chunk_size * stride
+    if need > seq_length:
+        raise ValueError(
+            f"seq_length={seq_length} too small for chunk_size={chunk_size}, "
+            f"n_fields={n_fields} (need {need})"
+        )
+
+    n_rows = len(df)
+    if n_rows == 0:
+        empty = cp.empty((0, seq_length), dtype=out_dtype)
+        if return_matrix:
+            return empty
+        return cudf.DataFrame({out_col: _fixed_list_series(
+            empty, cudf, cp)})
+
+    key = df[key_col].to_cupy().astype("int64")
+    new_group = cp.empty(n_rows, dtype=cp.bool_)
+    new_group[0] = True
+    if n_rows > 1:
+        new_group[1:] = key[1:] != key[:-1]
+
+    starts = cp.nonzero(new_group)[0].astype("int64")
+    group_idx = cp.cumsum(new_group.astype("int64")) - 1
+    row_num = cp.arange(n_rows, dtype=cp.int64)
+    r = row_num - starts[group_idx]
+
+    ends = cp.concatenate((starts[1:], cp.asarray([n_rows], dtype=cp.int64)))
+    gsize_per_group = ends - starts
+    gsize = gsize_per_group[group_idx]
+
+    j = r % chunk_size
+    chunk_in_group = r // chunk_size
+    nseq_per_group = (gsize_per_group + chunk_size - 1) // chunk_size
+    seq_offset_per_group = cp.cumsum(nseq_per_group) - nseq_per_group
+    seq_id = seq_offset_per_group[group_idx] + chunk_in_group
+    n_total = int(nseq_per_group.sum())
+
+    out = cp.full((n_total, seq_length), pad, dtype=out_dtype)
+    out[:, 0] = bos
+    flat = out.ravel()
+    base = 1 + j * stride
+    row_off = seq_id * seq_length
+    for f, col in enumerate(token_cols):
+        flat[row_off + base + f] = df[col].to_cupy().astype(out_dtype)
+    is_last_in_chunk = (j == (chunk_size - 1)) | (r == (gsize - 1))
+    flat[row_off + base + n_fields] = cp.where(is_last_in_chunk, eos, sep)
+
+    if return_matrix:
+        return out
     return cudf.DataFrame({out_col: _fixed_list_series(out, cudf, cp)})
 
 

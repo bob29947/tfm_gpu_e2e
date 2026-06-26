@@ -23,15 +23,18 @@ class GPUTokenizer:
     """
 
     def __init__(self, merchant_hash_size: int = C.MERCHANT_HASH_SIZE, carry_cols=None,
-                 summary_only: bool = False):
+                 summary_only: bool = False, prepared_codes: bool = False):
         import cudf  # lazy: worker-only
         import cupy as cp  # lazy: worker-only
         from src.tokenizer import FinancialTokenizerPipeline
+        from src.tokenizer.financial_pipeline import INDUSTRY_RANGES, KNOWN_MCCS
 
         self._cudf = cudf
         self._cp = cp
-        self.pipeline = FinancialTokenizerPipeline(
-            merchant_hash_size=merchant_hash_size, use_streams=False,
+        self.pipeline = (
+            None if prepared_codes else FinancialTokenizerPipeline(
+                merchant_hash_size=merchant_hash_size, use_streams=False,
+            )
         )
         self._fitted = False
         # Profiling aid: when True, do all GPU work but return only a tiny scalar
@@ -42,6 +45,135 @@ class GPUTokenizer:
         # (used by NB04 so the embeddings table also holds raw features for the
         # NB05 "combined" model). Names are the original TabFormer column names.
         self.carry_cols = list(carry_cols) if carry_cols else []
+        self.prepared_codes = prepared_codes
+        self.merchant_hash_size = int(merchant_hash_size)
+
+        if prepared_codes:
+            self._offset = {
+                "amt": 5,
+                "merch": 12,
+                "cat": 2012,
+                "mcc": 2026,
+                "hour": 2136,
+                "dow": 2160,
+                "month": 2167,
+                "card": 2179,
+                "chip": 2189,
+                "zip3": 2193,
+                "state": 3193,
+                "cust": 3251,
+            }
+
+            cat_labels = sorted({lbl for _, _, lbl in INDUSTRY_RANGES})
+            cat_labels.append("GENERAL")
+            cat_to_idx = {lbl: i for i, lbl in enumerate(cat_labels)}
+            cat_ranges = sorted(INDUSTRY_RANGES, key=lambda r: int(r[0]))
+            self._cat_min = int(cat_ranges[0][0])
+            self._cat_max = int(cat_ranges[-1][1])
+            self._cat_bounds = cp.asarray(
+                [int(hi) for _, hi, _ in cat_ranges], dtype=cp.int64
+            )
+            self._cat_codes = cp.asarray(
+                [cat_to_idx[lbl] for _, _, lbl in cat_ranges], dtype=cp.int32
+            )
+            self._cat_default = int(cat_to_idx["GENERAL"])
+
+            mcc_labels = list(dict.fromkeys(
+                sorted(set(str(m) for m in KNOWN_MCCS)) + ["-1"]
+            ))
+            mcc_to_idx = {lbl: i for i, lbl in enumerate(mcc_labels)}
+            self._mcc_default = int(mcc_to_idx["-1"])
+            self._mcc_min = min(int(m) for m in KNOWN_MCCS)
+            self._mcc_max = max(int(m) for m in KNOWN_MCCS)
+            lut = np.full(
+                self._mcc_max - self._mcc_min + 1,
+                self._mcc_default,
+                dtype=np.int32,
+            )
+            for m in KNOWN_MCCS:
+                lut[int(m) - self._mcc_min] = int(mcc_to_idx[str(m)])
+            self._mcc_lut = cp.asarray(lut, dtype=cp.int32)
+
+    def _call_prepared_codes(self, gdf):
+        """Tokenize the typed code schema produced inside GPUUserRangeE2EWorker."""
+        cudf = self._cudf
+        cp = self._cp
+        off = self._offset
+
+        user = gdf["User"].astype("int64")
+        card = gdf["Card"].astype("int64")
+        out = cudf.DataFrame()
+        out["uc_key"] = (user * 100 + card).astype("int64")
+
+        amt = gdf["Amount"].astype("float32").values
+        out["tok_00"] = (
+            (amt >= 10).astype(cp.int32)
+            + (amt >= 50).astype(cp.int32)
+            + (amt >= 100).astype(cp.int32)
+            + (amt >= 500).astype(cp.int32)
+            + (amt >= 1000).astype(cp.int32)
+            + (amt >= 5000).astype(cp.int32)
+            + off["amt"]
+        ).astype(cp.int32)
+
+        merch = gdf["Merchant Name"].astype("int64").hash_values().values
+        out["tok_01"] = (
+            cp.mod(merch, self.merchant_hash_size).astype(cp.int32)
+            + off["merch"]
+        ).astype(cp.int32)
+
+        mcc = gdf["MCC"].astype("int64").values
+        cat_pos = cp.clip(
+            cp.searchsorted(self._cat_bounds, mcc, side="left"),
+            0,
+            self._cat_bounds.shape[0] - 1,
+        )
+        cat_code = self._cat_codes[cat_pos]
+        cat_valid = (mcc >= self._cat_min) & (mcc <= self._cat_max)
+        out["tok_02"] = (
+            cp.where(cat_valid, cat_code, self._cat_default).astype(cp.int32)
+            + off["cat"]
+        ).astype(cp.int32)
+
+        mcc_gi = mcc - self._mcc_min
+        mcc_valid = (mcc_gi >= 0) & (mcc_gi < self._mcc_lut.shape[0])
+        mcc_code = self._mcc_lut[cp.clip(mcc_gi, 0, self._mcc_lut.shape[0] - 1)]
+        out["tok_03"] = (
+            cp.where(mcc_valid, mcc_code, self._mcc_default).astype(cp.int32)
+            + off["mcc"]
+        ).astype(cp.int32)
+
+        minutes = gdf["Time"].astype("int64").values
+        hour = (minutes // 60).astype(cp.int32)
+        out["tok_04"] = (hour + off["hour"]).astype(cp.int32)
+
+        y = gdf["Year"].astype("int64").values
+        mo = gdf["Month"].astype("int64").values
+        d = gdf["Day"].astype("int64").values
+        ms = cp.where(mo < 3, mo + 12, mo)
+        ys = cp.where(mo < 3, y - 1, y)
+        k = ys % 100
+        j_cent = ys // 100
+        h = (d + (13 * (ms + 1)) // 5 + k + k // 4 + j_cent // 4 + 5 * j_cent) % 7
+        out["tok_05"] = (((h + 5) % 7).astype(cp.int32) + off["dow"]).astype(cp.int32)
+        out["tok_06"] = (mo.astype(cp.int32) + off["month"]).astype(cp.int32)
+        out["tok_07"] = (
+            cp.clip(card.values, 0, 9).astype(cp.int32) + off["card"]
+        ).astype(cp.int32)
+        out["tok_08"] = (
+            gdf["Use Chip"].astype("int32").values + off["chip"]
+        ).astype(cp.int32)
+        out["tok_09"] = (
+            cp.clip(gdf["Zip"].astype("int64").values // 100, 0, 999).astype(cp.int32)
+            + off["zip3"]
+        ).astype(cp.int32)
+        out["tok_10"] = (
+            gdf["Merchant State"].astype("int32").values + off["state"]
+        ).astype(cp.int32)
+        out["tok_11"] = (
+            cp.clip(user.values, 0, 2999).astype(cp.int32) + off["cust"]
+        ).astype(cp.int32)
+        return out
 
     @staticmethod
     def _fraud_label(proc, n, cp):
@@ -61,6 +193,8 @@ class GPUTokenizer:
         # block), or handed to us by Ray via `batch_format="cudf"`. Everything
         # below runs on the GPU; only compact token-id arrays cross back to host.
         gdf = batch if isinstance(batch, cudf.DataFrame) else cudf.DataFrame(batch)
+        if self.prepared_codes:
+            return self._call_prepared_codes(gdf)
         # Fast path: integer-only date math, no sort, no time-delta groupby (all
         # unused by the 12-field vocab / read+tokenize stage).
         proc = self.pipeline.preprocess(
